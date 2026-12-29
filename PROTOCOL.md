@@ -100,7 +100,7 @@ Un objeto JSON por línea en `stdin`, de menos de 1 KB:
 |---|---|
 | `{"do":"play","microphone":true}` | Abre el micrófono y luego hace sonar la canción. Con `false` se canta sin micrófono ni puntos. La cuenta atrás la hace ymd antes de mandarla. Si ya suena, no hace nada |
 | `{"do":"pause"}` | Pausa y cierra el micrófono |
-| `{"do":"seek","ms":0}` | Va a otro lugar, y sigue sonando o en pausa como estaba |
+| `{"do":"seek","ms":0}` | Va a otro lugar, y sigue sonando o en pausa como estaba. Si sonaba y es el final, la canción termina |
 | `{"do":"volume","music":0.8,"voice":0.2}` | Cambia los dos volúmenes |
 | `{"do":"delay","ms":120}` | Cambia el retraso, para ajustarlo de oído |
 | `{"do":"alive"}` | No hace nada: dice que ymd sigue ahí |
@@ -109,6 +109,8 @@ Un objeto JSON por línea en `stdin`, de menos de 1 KB:
 Una orden que no se entiende termina el programa con `internal`: es un fallo de ymd.
 
 **El latido.** Mientras suena, ymd manda alguna orden al menos cada segundo; si no tiene otra, `alive`. Si pasan 2 s sin ninguna, el programa cierra el micrófono y se pausa solo. Si pasan 30 s, en pausa o no, termina con `silence`. Si se cierra `stdin`, termina en el momento. Quien manda `alive` debe saber que la pantalla de cantar sigue a la vista: un latido automático que sobreviva a la ventana dejaría el micrófono abierto.
+
+**Si el programa se traba** con el micrófono abierto, por ejemplo en el controlador de un dispositivo o porque ymd no lee lo que dice, se cierra de golpe: a los 3 s de un `pause` que no pudo cumplir, o a los 10 s de estar trabado. Eso cierra el micrófono, y ymd lo ve como una caída: no hay `done` ni `error`.
 
 ### Lo que dice
 

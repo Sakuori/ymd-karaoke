@@ -2,7 +2,8 @@
 //! and when they stop coming the microphone has to close.
 //!
 //! The lines are read by a thread of their own. Another one watches: if the program itself gets
-//! stuck, say in the driver of a microphone, with nobody asking for anything, it ends it.
+//! stuck with the microphone open, say in a driver or because nobody reads what it says, it ends
+//! it.
 
 use std::io::{BufRead, Read};
 use std::sync::Arc;
@@ -22,6 +23,8 @@ pub const SILENCE: Duration = Duration::from_secs(2);
 pub const ABSENCE: Duration = Duration::from_secs(30);
 /// What the program has to close the microphone on its own before it is ended.
 const GRACE: Duration = Duration::from_millis(600);
+/// Nothing takes this long, not even a device that is slow to open.
+const STUCK: Duration = Duration::from_secs(10);
 /// No order is longer.
 const LONGEST: u64 = 1024;
 
@@ -67,28 +70,49 @@ struct Life {
     closed: AtomicBool,
     /// The microphone is open.
     listening: AtomicBool,
+    /// When the program last asked for an order: it does it all the time.
+    turn: AtomicU64,
+    /// When it was asked to pause, if it was since the microphone opened.
+    pause: AtomicU64,
 }
 
+/// Nobody asked for a pause.
+const NEVER: u64 = u64::MAX;
+
 impl Life {
-    fn since_the_last(&self) -> Duration {
-        let last = Duration::from_millis(self.last.load(Ordering::Relaxed));
-        self.start.elapsed().saturating_sub(last)
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            last: AtomicU64::new(0),
+            closed: AtomicBool::new(false),
+            listening: AtomicBool::new(false),
+            turn: AtomicU64::new(0),
+            pause: AtomicU64::new(NEVER),
+        }
     }
 
-    fn touch(&self) {
-        let now = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.last.store(now, Ordering::Relaxed);
+    fn now(&self) -> u64 {
+        u64::try_from(self.start.elapsed().as_millis()).unwrap_or(NEVER)
+    }
+
+    fn since(&self, moment: &AtomicU64) -> Duration {
+        Duration::from_millis(self.now().saturating_sub(moment.load(Ordering::Relaxed)))
+    }
+
+    /// The microphone is open and it should not, or nobody is in charge of it.
+    fn is_wrong(&self) -> bool {
+        let late = SILENCE + GRACE / 2;
+        self.listening.load(Ordering::Relaxed)
+            && (self.closed.load(Ordering::Relaxed)
+                || self.since(&self.last) >= late
+                || self.since(&self.pause) >= late
+                || self.since(&self.turn) >= STUCK)
     }
 }
 
 impl Orders {
     pub fn new(input: impl BufRead + Send + 'static) -> Result<Self, Told> {
-        let life = Arc::new(Life {
-            start: Instant::now(),
-            last: AtomicU64::new(0),
-            closed: AtomicBool::new(false),
-            listening: AtomicBool::new(false),
-        });
+        let life = Arc::new(Life::new());
         let (sender, lines) = mpsc::channel();
         let (reader, watcher) = (Arc::clone(&life), Arc::clone(&life));
         spawn("orders", move || read(input, &sender, &reader))?;
@@ -103,11 +127,13 @@ impl Orders {
 
     /// The microphone is open, or not any more.
     pub fn listening(&self, open: bool) {
+        self.life.pause.store(NEVER, Ordering::Relaxed);
         self.life.listening.store(open, Ordering::Relaxed);
     }
 
     /// Waits for an order for as long as `wait`. When ymd closes the input, it asks to stop.
     pub fn next(&mut self, wait: Duration) -> Result<Heard, Told> {
+        self.life.turn.store(self.life.now(), Ordering::Relaxed);
         match self.lines.recv_timeout(wait) {
             Ok(order) => {
                 self.quiet = false;
@@ -119,7 +145,7 @@ impl Orders {
         }
         let slept = self.looked.elapsed().unwrap_or_default();
         self.looked = SystemTime::now();
-        Ok(self.silence(self.life.since_the_last().max(slept)))
+        Ok(self.silence(self.life.since(&self.life.last).max(slept)))
     }
 
     /// Each silence is told once.
@@ -150,8 +176,15 @@ fn read(mut input: impl BufRead, orders: &Sender<Result<Order, Told>>, life: &Li
         if read.unwrap_or(0) == 0 {
             break;
         }
-        life.touch();
+        life.last.store(life.now(), Ordering::Relaxed);
         let order = parse(&line);
+        if order == Ok(Order::Pause) {
+            // From the first one on, if there are many.
+            let (first, relaxed) = (life.now(), Ordering::Relaxed);
+            life.pause
+                .compare_exchange(NEVER, first, relaxed, relaxed)
+                .ok();
+        }
         let last = order.is_err() || order == Ok(Order::Stop);
         if orders.send(order).is_err() || last {
             break;
@@ -176,17 +209,14 @@ fn parse(line: &[u8]) -> Result<Order, Told> {
         .ok_or(wrong("an order is out of range"))
 }
 
-/// Ends the program if nobody asks for anything and the microphone is still open. It looks twice,
-/// so a computer that wakes up has time to close it well.
+/// Ends the program if the microphone is open and it should not. It looks twice, so a computer
+/// that wakes up has time to close it well.
 fn watch(life: &Life) {
-    let mut late = false;
+    let mut wrong = false;
     loop {
         thread::sleep(GRACE / 2);
-        let silent = life.since_the_last() >= SILENCE + GRACE / 2;
-        let alone = life.closed.load(Ordering::Relaxed) || silent;
-        let was_late =
-            std::mem::replace(&mut late, alone && life.listening.load(Ordering::Relaxed));
-        if late && was_late {
+        let was_wrong = std::mem::replace(&mut wrong, life.is_wrong());
+        if wrong && was_wrong {
             std::process::exit(1);
         }
     }
@@ -246,6 +276,36 @@ mod tests {
             let error = orders(line).next(LONG).unwrap_err();
             assert_eq!(error.kind, Kind::Internal, "{line}");
         }
+    }
+
+    #[test]
+    fn a_microphone_is_never_left_open() {
+        // Ten minutes in, with all in order.
+        let at = |seconds: u64| AtomicU64::new(600_000 - seconds * 1000);
+        let life = |last, turn, pause: Option<u64>| Life {
+            start: Instant::now()
+                .checked_sub(Duration::from_secs(600))
+                .unwrap(),
+            last: at(last),
+            turn: at(turn),
+            pause: pause.map_or(AtomicU64::new(NEVER), at),
+            listening: AtomicBool::new(true),
+            closed: AtomicBool::new(false),
+        };
+        assert!(!life(0, 0, None).is_wrong());
+        // It was just asked to pause, or it waits for a device to open.
+        assert!(!life(0, 1, Some(1)).is_wrong());
+        assert!(!life(0, 5, None).is_wrong());
+        // ymd says nothing; it asked to pause; and it is stuck.
+        assert!(life(3, 0, None).is_wrong());
+        assert!(life(0, 0, Some(3)).is_wrong());
+        assert!(life(0, 11, None).is_wrong());
+        let mut gone = life(0, 0, None);
+        gone.closed = AtomicBool::new(true);
+        assert!(gone.is_wrong());
+        // With the microphone closed there is nothing to watch.
+        gone.listening = AtomicBool::new(false);
+        assert!(!gone.is_wrong());
     }
 
     #[test]

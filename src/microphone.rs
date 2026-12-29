@@ -12,7 +12,7 @@ use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::args;
-use crate::clock::{Clock, Moment};
+use crate::clock::{Clock, Moment, PATIENCE};
 use crate::devices::{Side, find};
 use crate::events::Why;
 use crate::leak::Bands;
@@ -47,6 +47,8 @@ enum Ear {
     Device {
         pieces: Consumer<Piece>,
         lost: Arc<AtomicBool>,
+        /// The last time that it gave something.
+        last: Moment,
         _stream: cpal::Stream,
     },
     File {
@@ -123,12 +125,15 @@ impl Microphone {
             take(live, sound, end.before(length(resampler.behind(), *rate)));
         };
         match ear {
-            Ear::Device { pieces, lost, .. } => {
+            Ear::Device {
+                pieces, lost, last, ..
+            } => {
                 while let Ok(piece) = pieces.pop() {
+                    *last = piece.at;
                     let samples = piece.samples.get(..piece.len).unwrap_or_default();
                     hear(samples, piece.at.after(length(piece.len, *rate)));
                 }
-                if lost.load(Ordering::Relaxed) {
+                if lost.load(Ordering::Relaxed) || Moment::now() > last.after(PATIENCE) {
                     return Err(Why::Microphone);
                 }
             }
@@ -180,6 +185,7 @@ fn device(id: Option<&str>) -> Result<(Ear, u32), Why> {
         pieces,
         lost,
         _stream: stream.map_err(why)?,
+        last: Moment::now(),
     };
     Ok((ear, config.sample_rate))
 }

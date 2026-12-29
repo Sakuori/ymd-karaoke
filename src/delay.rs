@@ -67,8 +67,7 @@ pub fn delay(
             })
             .map_err(told)?;
         let place = clock.place(Moment::now()).map(|place| place / 1_000_000);
-        let never = place.is_none() && Moment::now() > since.after(Duration::from_secs(5));
-        if output.lost() || never {
+        if output.lost() || clock.stopped(since) {
             return Err(told(Why::Output).into());
         }
         let place = place.unwrap_or(0);

@@ -481,6 +481,51 @@ impl Singing {
 }
 
 #[test]
+fn going_to_the_end_ends_the_song() {
+    let mut singing = Singing::sing(None, &[]);
+    singing.play(false);
+    singing.order(&json!({ "do": "seek", "ms": 99_000 }));
+    let done = singing.wait_for_the_end();
+    assert_eq!(done, json!({ "type": "done", "ended": true }));
+}
+
+#[test]
+fn it_ends_if_nobody_reads_what_it_says() {
+    let folder = Folder::new();
+    let microphone = voice(&folder, &MARTINILLO.voice(0.0));
+    let mut command = program();
+    command.args(["sing", "--protocol", "1", "--output", "silent", "--song"]);
+    command.arg(&*SONG).arg("--microphone-file").arg(microphone);
+    let command = command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let mut orders = child.stdin.take().unwrap();
+    // Each one is answered with 40 bytes, and 64 KB fit until somebody reads them. The rest is
+    // full after two seconds of singing.
+    for _ in 0..1550 {
+        writeln!(orders, r#"{{"do":"seek","ms":0}}"#).unwrap();
+    }
+    writeln!(orders, r#"{{"do":"play","microphone":true}}"#).unwrap();
+    let start = Instant::now();
+    // It asks to pause when it is already stuck, and it is still there.
+    while child.try_wait().unwrap().is_none() {
+        let order = if start.elapsed() < Duration::from_secs(4) {
+            "alive"
+        } else {
+            "pause"
+        };
+        // It may be gone by now.
+        writeln!(orders, r#"{{"do":"{order}"}}"#).ok();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(start.elapsed() < LONG);
+    }
+    let took = start.elapsed();
+    assert!(!child.wait().unwrap().success());
+    // Three seconds after the first pause, and not after the last one.
+    assert!(took > Duration::from_secs(4), "{took:?}");
+    assert!(took < Duration::from_secs(9), "{took:?}");
+}
+
+#[test]
 fn it_closes_alone_without_ymd() {
     let folder = Folder::new();
     let microphone = voice(&folder, &MARTINILLO.voice(0.0));

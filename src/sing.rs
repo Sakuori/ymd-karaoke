@@ -24,8 +24,6 @@ const TICK: Duration = Duration::from_millis(10);
 const REST: Duration = Duration::from_millis(200);
 /// Milliseconds between two positions.
 const POSITION: i64 = 100;
-/// An output that has not asked for sound after this long never will.
-const PATIENCE: Duration = Duration::from_secs(5);
 
 const MS: i64 = 1_000_000;
 
@@ -244,8 +242,11 @@ impl<W: Write> Stage<'_, W> {
             sounding.clock.anchor(anchor);
         }
         let place = sounding.clock.place(Moment::now()).map(|place| place / MS);
-        let late = || Moment::now() > sounding.since.after(PATIENCE);
-        if sounding.output.lost() || (place.is_none() && late()) {
+        if place.is_none() && self.place >= self.length {
+            // It was asked to go to the end.
+            return Ok(true);
+        }
+        if sounding.output.lost() || sounding.clock.stopped(sounding.since) {
             self.pause(Why::Output, orders)?;
             return Ok(false);
         }
@@ -262,7 +263,9 @@ impl<W: Write> Stage<'_, W> {
             }
         }
 
-        for playing in sounding.player.playing.try_iter() {
+        // They are taken even if there is no microphone to use them, so they don't pile up.
+        let hears = microphone.is_some();
+        for playing in sounding.player.playing.try_iter().filter(|_| hears) {
             self.leak.plays(playing);
         }
         if let Some(microphone) = microphone {

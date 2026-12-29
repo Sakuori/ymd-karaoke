@@ -19,8 +19,10 @@ const PACKET: usize = 960;
 const LARGEST: usize = 1275;
 /// The packets that the decoder needs to be right after a jump.
 const WARM: usize = 4;
-/// No track takes more. Twenty minutes are a third of this.
+/// No track takes more, nor has more packets. Twenty minutes are a third of the one and most of
+/// the other.
 const HEAVIEST: u64 = 64 << 20;
+const MOST: usize = 61_000;
 
 /// Writes a track.
 pub struct Writer {
@@ -169,6 +171,9 @@ impl Track {
         while let Some(packet) = next()? {
             if packet.data.is_empty() || packet.data.len() > LARGEST {
                 return Err(broken("a packet has a wrong size"));
+            }
+            if packets.len() == MOST {
+                return Err(broken("it is too long"));
             }
             end = packet.absgp_page();
             packets.push(packet.data.into_boxed_slice());

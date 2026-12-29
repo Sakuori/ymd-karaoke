@@ -43,15 +43,25 @@ pub struct Anchor {
 const JUMP: i64 = 30_000_000;
 /// How much each anchor counts.
 const WEIGHT: i64 = 16;
+/// A device that has done nothing for this long never will.
+pub const PATIENCE: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct Clock {
     /// The moment when the song would have started, and since when that is true.
     start: Option<(i64, Moment)>,
+    /// The last moment that the device told.
+    last: Option<Moment>,
 }
 
 impl Clock {
+    /// Whether the device stopped asking for sound, or never did since that moment.
+    pub fn stopped(&self, since: Moment) -> bool {
+        Moment::now() > self.last.unwrap_or(since).after(PATIENCE)
+    }
+
     pub fn anchor(&mut self, anchor: Anchor) {
+        self.last = Some(anchor.at);
         let start = anchor.at.0 - anchor.place;
         self.start = Some(match self.start {
             Some((old, since)) if (start - old).abs() < JUMP => {
@@ -103,6 +113,20 @@ mod tests {
         }
         let place = clock.place(at(2000)).unwrap();
         assert!((place - 2000 * MS).abs() < 2 * MS, "{place}");
+    }
+
+    #[test]
+    fn notices_a_device_that_stops() {
+        let now = Moment::now();
+        let long_ago = Moment(now.0 - 6000 * MS);
+        let mut clock = Clock::default();
+        assert!(!clock.stopped(now));
+        assert!(clock.stopped(long_ago));
+        clock.anchor(Anchor { place: 0, at: now });
+        assert!(!clock.stopped(long_ago));
+        let at = long_ago;
+        clock.anchor(Anchor { place: 0, at });
+        assert!(clock.stopped(now));
     }
 
     #[test]
