@@ -5,6 +5,7 @@
 //! - `sing` plays it and listens: `player` gets the sound ready, `output` and `microphone` are the
 //!   devices or those that pretend, `clock` tells which moment of the song is heard, `leak` tells
 //!   a voice from the speakers, and `orders` what ymd asks.
+//! - `score` counts the points. The program does not use it: it belongs to `ymd-core`.
 
 pub mod args;
 pub mod beat;
@@ -25,6 +26,7 @@ pub mod pitch;
 pub mod player;
 pub mod prepare;
 pub mod resample;
+pub mod score;
 pub mod sing;
 pub mod song;
 pub mod tracks;
