@@ -37,7 +37,7 @@ Escribe tres archivos. No son válidos hasta que dice `done`: si no llega a deci
 |---|---|
 | `voice.opus` | La voz original. Ogg Opus, estéreo, 48 kHz, unos 64 kbit/s |
 | `instrumental.opus` | La música sin voz. Ogg Opus, estéreo, 48 kHz, unos 128 kbit/s |
-| `song.json` | Las notas, el pulso y el volumen |
+| `song.json` | La melodía, las notas, el pulso y el volumen |
 
 Una canción de 4 minutos ocupa unos 6 MB.
 
@@ -57,6 +57,7 @@ Dice `ready`, `progress` varias veces y `done`:
 {
   "version": 1,
   "ms": 241300,
+  "melody": { "pitch": [null, 57.1, 57.3], "sure": [0, 93, 95] },
   "notes": [[12340, 12610, 57.1], [12610, 13020, 59.0]],
   "bpm": 121.5,
   "beats": [512, 1006, 1499],
@@ -68,11 +69,12 @@ Dice `ready`, `progress` varias veces y `done`:
 |---|---|
 | `version` | Sube si cambia la forma de este archivo. Con otra, la canción se prepara de nuevo |
 | `ms` | Cuánto dura |
-| `notes` | Las notas de la voz: inicio, fin y altura. En orden y sin pisarse. Donde la voz habla, o no hay un tono claro, no hay nota. Puede estar vacía |
+| `melody` | Lo que canta la voz, **un valor cada 10 ms**: con esto se cuentan los puntos. `pitch` es la altura, o `null` donde la voz calla. `sure` dice qué tan claro es el tono, de 0 a 100. Las dos listas miden lo mismo |
+| `notes` | La melodía para dibujarla como barras: inicio, fin y altura. En orden y sin pisarse. Puede estar vacía. No sirve para los puntos |
 | `bpm`, `beats` | Los golpes del pulso. **Las dos son `null` si el pulso no es claro**: entonces el escenario sigue `loudness` |
 | `loudness` | El volumen de la música, de 0 a 1, diez veces por segundo. Siempre está |
 
-El archivo no trae la letra: sus tiempos los pone ymd.
+El archivo no trae la letra: sus tiempos los pone ymd. Con ellos decide **qué palabras solo piden ritmo**: aquellas donde menos de la mitad de los valores de `sure` llega a 70.
 
 ## `sing`
 
@@ -96,7 +98,7 @@ Un objeto JSON por línea en `stdin`, de menos de 1 KB:
 
 | Orden | Qué hace |
 |---|---|
-| `{"do":"play","microphone":true}` | Abre el micrófono y luego hace sonar la canción. Con `false` se canta sin micrófono ni puntos. La cuenta atrás la hace ymd antes de mandarla |
+| `{"do":"play","microphone":true}` | Abre el micrófono y luego hace sonar la canción. Con `false` se canta sin micrófono ni puntos. La cuenta atrás la hace ymd antes de mandarla. Si ya suena, no hace nada |
 | `{"do":"pause"}` | Pausa y cierra el micrófono |
 | `{"do":"seek","ms":0}` | Va a otro lugar, y sigue sonando o en pausa como estaba |
 | `{"do":"volume","music":0.8,"voice":0.2}` | Cambia los dos volúmenes |
@@ -125,11 +127,15 @@ Una orden que no se entiende termina el programa con `internal`: es un fallo de 
 | `ready` | Una vez, la primera. Ya se puede mandar `play` |
 | `playing` | Ya suena. `microphone` dice si el micrófono está abierto. También después de `seek`, si sonaba |
 | `position` | Unas 10 veces por segundo mientras suena: lo que se oye **ahora**, no lo que se mandó a la tarjeta de sonido. Entre dos, la ventana avanza sola |
-| `voice` | Unas 30 veces por segundo mientras el micrófono está abierto. `ms` es el lugar de la canción que se oía al cantar, ya corregido con el retraso. `note` es `null` si no hay un tono claro. `level` va de 0, silencio, a 1 |
+| `voice` | Unas 30 veces por segundo mientras el micrófono está abierto. `ms` es el lugar de la canción que se oía al cantar, ya corregido con el retraso. `note` es `null` si no hay un tono claro. `level` es el volumen de la voz, de 0 a 1 |
 | `paused` | Ya no suena y **el micrófono ya está cerrado**. También después de `seek`, si estaba en pausa |
 | `done` | La última. `ended` es `true` si la canción llegó al final y `false` si se pidió `stop` |
 
 Las `voice` y `position` que llegan antes de un `playing` o `paused` son del lugar anterior. Una `voice` puede llegar hasta 100 ms después de la `position` del mismo momento.
+
+**`level`** va en decibelios: 0 es -60 dB o menos y 1 es lo más fuerte que cabe, así que 0.3 son 18 dB. El programa ya quitó lo que sale de los parlantes y entra al micrófono, porque sabe qué está sonando. Con quien calla, `level` queda en 0 aunque la música se cuele. Tarda medio segundo en aprenderlo al empezar la canción.
+
+**Desde qué volumen cuenta una voz** lo decide ymd al contar los puntos: hasta 18 dB por debajo del percentil 90 de quien canta. Ese percentil se calcula con el `level` de cada `voice` que trae `note`. Mientras no hay voz arranca en 0.67 (-20 dB), con el peso de 2 s de canto, y así una voz más baja o más alta lo corrige en pocos segundos. Si antes se usó `listen`, es mejor arrancar con el percentil que se vio ahí.
 
 `why` dice por qué se pausó:
 
