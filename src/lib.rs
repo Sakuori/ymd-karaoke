@@ -11,10 +11,12 @@
 //!   `voice` makes sound of it, `pace` tells how fast to go, and `follow` joins it with the music.
 //!   It has no microphone.
 //! - `score` counts the points. The program does not use it: it belongs to `ymd-core`.
+//! - `characters` checks and cuts what somebody paints to sing with it.
 
 pub mod args;
 pub mod arrivals;
 pub mod beat;
+pub mod characters;
 pub mod clock;
 pub mod delay;
 pub mod devices;

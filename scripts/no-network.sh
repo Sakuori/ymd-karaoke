@@ -3,9 +3,9 @@
 # in after somebody looks at it and adds it here.
 set -euo pipefail
 
-known='alsa alsa-sys bitflags bytemuck byteorder cfg-if cpal dasp_sample itoa libc memchr ogg
-proc-macro2 quote ropus rtrb safe_arch serde serde_core serde_derive serde_json syn unicode-ident
-wide windows windows-collections windows-core windows-future windows-implement windows-interface
+known='adler2 alsa alsa-sys bitflags bytemuck byteorder cfg-if cpal crc32fast dasp_sample fdeflate
+flate2 itoa libc memchr miniz_oxide ogg png proc-macro2 quote ropus rtrb safe_arch serde serde_core
+serde_derive serde_json simd-adler32 syn unicode-ident wide windows windows-collections windows-core windows-future windows-implement windows-interface
 windows-link windows-numerics windows-result windows-strings windows-threading ymd-karaoke zmij'
 # The systems that have a package: for others, `cpal` asks for more.
 for target in x86_64-pc-windows-msvc x86_64-unknown-linux-gnu; do

@@ -4,6 +4,7 @@ use std::io::{self, Write};
 
 use serde::{Serialize, Serializer};
 
+use crate::characters::cells::Piece;
 use crate::devices::Device;
 use crate::packets::Packet;
 
@@ -81,14 +82,27 @@ pub enum Why {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Told {
     pub kind: Kind,
+    /// Only for a character.
+    #[serde(flatten)]
+    pub flaw: Option<Flaw>,
     /// For a report, in English. Never a path nor the name of a device.
     pub detail: String,
 }
 
 impl Told {
     pub fn new(kind: Kind, detail: impl Into<String>) -> Self {
-        let detail = detail.into();
-        Self { kind, detail }
+        Self {
+            kind,
+            flaw: None,
+            detail: detail.into(),
+        }
+    }
+
+    pub fn character(why: Fault, piece: Option<Piece>, detail: impl Into<String>) -> Self {
+        Self {
+            flaw: Some(Flaw { why, piece }),
+            ..Self::new(Kind::Character, detail)
+        }
     }
 
     /// What the system says of a file is in the language of the person, so only its kind goes.
@@ -119,6 +133,37 @@ pub enum Kind {
     Memory,
     Disk,
     Internal,
+    /// The one that somebody painted.
+    Character,
+}
+
+/// What is wrong with a character, and in which piece if it is in one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Flaw {
+    pub why: Fault,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub piece: Option<Piece>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fault {
+    /// One of its two files is not there or can't be read.
+    Missing,
+    /// It is not a PNG of those that can be read.
+    Format,
+    Size,
+    /// There is nothing in a cell that needs something.
+    Empty,
+    /// What is painted gets to the border of its cell.
+    Edge,
+    /// Something is painted where there is no cell.
+    Outside,
+    Data,
+    /// The name or the author.
+    Text,
+    /// A joint is out of its cell, or where no body has it.
+    Point,
 }
 
 #[derive(Debug)]
@@ -179,6 +224,8 @@ mod tests {
             default: true,
         };
         let told = Told::new(Kind::Song, "lost");
+        let edge = Told::character(Fault::Edge, Some(Piece::ForeR), "cut");
+        let missing = Told::character(Fault::Missing, None, "lost");
         let ready = |ms, total| Event::Ready {
             protocol: PROTOCOL,
             ms,
@@ -222,6 +269,8 @@ mod tests {
             Event::Done { ended: Some(true) },
             Event::Done { ended: None },
             Event::Error(&told),
+            Event::Error(&edge),
+            Event::Error(&missing),
         ] {
             speaker.say(&event).unwrap();
         }
@@ -246,6 +295,8 @@ mod tests {
                 r#"{"type":"done","ended":true}"#,
                 r#"{"type":"done"}"#,
                 r#"{"type":"error","kind":"song","detail":"lost"}"#,
+                r#"{"type":"error","kind":"character","why":"edge","piece":"foreR","detail":"cut"}"#,
+                r#"{"type":"error","kind":"character","why":"missing","detail":"lost"}"#,
             ]
         );
     }

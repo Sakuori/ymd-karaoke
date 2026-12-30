@@ -14,6 +14,9 @@ pub enum Args {
     Listen(Microphone),
     Delay(Delay),
     Devices,
+    /// The folder for what is needed to paint a character.
+    Template(PathBuf),
+    Character(Character),
 }
 
 #[derive(Debug, PartialEq)]
@@ -57,6 +60,14 @@ pub struct Delay {
     pub microphone: Microphone,
     pub output: Output,
     pub volume: f32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Character {
+    /// The folder where somebody painted it.
+    pub drawn: PathBuf,
+    /// The folder for what it leaves.
+    pub out: PathBuf,
 }
 
 /// The microphone that was asked for. Only `parse` makes one, and opening it needs one: a word
@@ -216,6 +227,11 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
             volume: given.volume("--volume", 0.5)?,
         }),
         Some("devices") => Args::Devices,
+        Some("template") => Args::Template(given.path("--out")?),
+        Some("character") => Args::Character(Character {
+            drawn: given.path("--in")?,
+            out: given.path("--out")?,
+        }),
         _ => return Err("the first word is not known".into()),
     };
     if !given.values.is_empty() {
@@ -304,6 +320,17 @@ mod tests {
             })
         );
         assert_eq!(read("devices --protocol 1").unwrap(), Args::Devices);
+        assert_eq!(
+            read("template --protocol 1 --out o").unwrap(),
+            Args::Template("o".into())
+        );
+        assert_eq!(
+            read("character --protocol 1 --in i --out o").unwrap(),
+            Args::Character(Character {
+                drawn: "i".into(),
+                out: "o".into(),
+            })
+        );
     }
 
     #[test]
@@ -343,6 +370,9 @@ mod tests {
             ),
             ("hear --protocol 1 --song s --share 1", "unknown argument"),
             ("delay --protocol 1 --share 1", "unknown argument"),
+            ("template --protocol 1", "--out is missing"),
+            ("template --protocol 1 --in i --out o", "unknown argument"),
+            ("character --protocol 1 --out o", "--in is missing"),
         ] {
             let error = read(line).unwrap_err();
             assert!(error.contains(why), "{line}: {error}");
