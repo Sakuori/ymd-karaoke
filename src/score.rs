@@ -151,7 +151,7 @@ impl Part {
     }
 }
 
-/// How loud who sings is: nine out of ten of their moments are quieter.
+/// How loud who sings is.
 #[derive(Debug)]
 struct Loudness {
     /// How many moments had each level.
@@ -177,15 +177,20 @@ impl Loudness {
         }
     }
 
-    /// The quietest that is still a voice.
-    fn gate(&self) -> f32 {
+    /// Nine out of ten of their moments are quieter than this.
+    fn loud(&self) -> f32 {
         let mut left = self.all / 10;
         let loud = self.counts.iter().rposition(|count| {
             let here = *count > left;
             left = left.saturating_sub(*count);
             here
         });
-        (loud.unwrap_or(0) as f32 / 100.0 - QUIETER).max(QUIETEST)
+        loud.unwrap_or(0) as f32 / 100.0
+    }
+
+    /// The quietest that is still a voice, for somebody who is at least as loud as `usual`.
+    fn gate(&self, usual: f32) -> f32 {
+        (self.loud().max(usual) - QUIETER).max(QUIETEST)
     }
 }
 
@@ -199,16 +204,20 @@ pub struct Score {
     /// When each phrase ends, in milliseconds.
     ends: Vec<i64>,
     loudness: Loudness,
+    /// The least that who sings can be. The song may show that they are louder, and never that
+    /// they are quieter: with nobody singing, that would be the music of the speakers.
+    usual: f32,
     /// The first word that can still be sung, and the first phrase without a verdict.
     part: usize,
     phrase: usize,
-    /// The last moment that was heard.
+    /// The furthest moment that was heard.
     last: Option<i64>,
 }
 
 impl Score {
     /// `phrases` are the words of each one, in order. `usual` is how loud who sings is thought
-    /// to be before they start: `USUAL`, or better, what was seen while they tried the microphone.
+    /// to be before they start: `USUAL`, or better, what was seen while they tried the microphone,
+    /// with no music. Somebody louder than `USUAL` can still sing softly.
     pub fn new(
         phrases: &[Vec<Word>],
         melody: Vec<Moment>,
@@ -240,28 +249,32 @@ impl Score {
             ends.extend(last);
         }
         parts.sort_by_key(|part| part.start);
+        let usual = usual.min(USUAL);
         Self {
             difficulty,
             melody,
             parts,
             ends,
             loudness: Loudness::new(usual),
+            usual,
             part: 0,
             phrase: 0,
             last: None,
         }
     }
 
-    /// Takes what was heard. It is worth all the moments since the last one.
-    pub fn hear(&mut self, heard: Heard) {
+    /// Takes what was heard, and says if it is loud enough to be who sings. It is worth all the
+    /// moments since the last one. With a longer delay the voice goes back to where it already
+    /// was, and no moment counts twice.
+    pub fn hear(&mut self, heard: Heard) -> bool {
         let now = (heard.ms + STEP / 2).div_euclid(STEP);
         let from = self.last.map_or(now - 2, |last| last.max(now - LONGEST)) + 1;
-        self.last = Some(now);
+        self.last = self.last.max(Some(now));
         if heard.note.is_some() && heard.level > 0.0 {
             self.loudness.add(heard.level, 1);
         }
-        if heard.level < self.loudness.gate() {
-            return;
+        if heard.level < self.loudness.gate(self.usual) {
+            return false;
         }
         let over = self.parts.iter().skip(self.part);
         self.part += over.take_while(|part| part.end <= from).count();
@@ -280,6 +293,7 @@ impl Score {
                 }
             }
         }
+        true
     }
 
     /// How right a note is at a moment. Nothing if there is nothing to compare.
@@ -439,21 +453,67 @@ mod tests {
         assert!((2000..3000).contains(&score.points()), "{}", score.points());
     }
 
+    /// A single word of three minutes.
+    fn long(usual: f32) -> Score {
+        let melody = melody(&[(180_000, Some(60.0))]);
+        let words = [vec![word(0, 180_000)]];
+        Score::new(&words, melody, Difficulty::Normal, usual)
+    }
+
     #[test]
-    fn a_quiet_voice_is_soon_a_voice() {
+    fn a_quiet_voice_that_was_tried_is_a_voice_from_the_start() {
         // Far from the microphone.
-        let long = [vec![word(0, 60_000)]];
-        let melody = melody(&[(60_000, Some(60.0))]);
-        let mut score = Score::new(&long, melody, Difficulty::Normal, USUAL);
-        let gate = |score: &Score| score.loudness.gate();
-        assert!((gate(&score) - 0.37).abs() < 0.02);
-        sing(&mut score, 0, 3000, Some(60.0), 0.35);
-        assert!(gate(&score) > 0.35);
-        sing(&mut score, 3000, 25_000, Some(60.0), 0.35);
-        assert!(gate(&score) < 0.35);
-        // And a loud one is not mistaken for a quiet one.
-        sing(&mut score, 25_000, 40_000, Some(60.0), 0.9);
-        assert!((gate(&score) - 0.6).abs() < 0.02);
+        let mut score = long(0.3);
+        sing(&mut score, 0, 180_000, Some(60.0), 0.25);
+        assert!(score.points() > 9000, "{}", score.points());
+    }
+
+    #[test]
+    fn the_speakers_never_become_the_voice() {
+        // With nobody singing, what is heard for the whole song is the song.
+        let mut score = long(USUAL);
+        sing(&mut score, 0, 180_000, Some(60.0), 0.33);
+        assert_eq!(score.points(), 0);
+    }
+
+    #[test]
+    fn what_counts_as_a_voice_follows_who_sings() {
+        let loud = |ms, level| Heard {
+            ms,
+            note: Some(60.0),
+            level,
+        };
+        let mut score = long(USUAL);
+        assert!(!score.hear(loud(0, USUAL - QUIETER - 0.02)));
+        assert!(score.hear(loud(33, USUAL - QUIETER + 0.02)));
+        // Somebody louder makes of that the room, and not a voice.
+        sing(&mut score, 300, 8000, Some(60.0), 0.9);
+        assert!(!score.hear(loud(8100, 0.55)));
+        assert!(score.hear(loud(8200, 0.65)));
+        // Shouting while they tried it does not mean that they will shout.
+        let mut score = long(0.95);
+        assert!(score.hear(loud(0, 0.4)));
+    }
+
+    #[test]
+    fn no_moment_counts_twice() {
+        // The delay can grow while it plays, and then the voice goes back to where it already was.
+        let sung = |times: usize| {
+            let melody = melody(&[(2000, Some(60.0))]);
+            let words = [vec![word(0, 2000)]];
+            let mut score = Score::new(&words, melody, Difficulty::Normal, USUAL);
+            for _ in 0..times {
+                sing(&mut score, 0, 800, Some(60.0), 0.7);
+            }
+            let some = score.points();
+            // From where it had not been yet, it goes on counting.
+            sing(&mut score, 500, 2000, Some(60.0), 0.7);
+            (some, score.points())
+        };
+        let once = sung(1);
+        assert!((1..5000).contains(&once.0), "{once:?}");
+        assert_eq!(once.1, 10_000);
+        assert_eq!([sung(2), sung(3)], [once; 2]);
     }
 
     #[test]

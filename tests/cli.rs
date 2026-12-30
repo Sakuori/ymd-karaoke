@@ -398,6 +398,20 @@ fn the_song_in_the_speakers_is_not_a_voice() {
 }
 
 #[test]
+fn who_sings_the_same_as_the_original_voice_is_heard() {
+    let folder = Folder::new();
+    let microphone = voice(&folder, &MARTINILLO.voice(0.0));
+    let mut singing = Singing::sing(Some(&microphone), &["--voice", "1"]);
+    singing.play(true);
+    // The first phrase starts at 2 seconds, and nobody breathes after it.
+    let mut voices = singing.listen("voice", Duration::from_secs(7));
+    voices.retain(|(_, line)| line["ms"].as_i64().unwrap() > 2200);
+    let notes = voices.iter().filter(|(_, line)| !line["note"].is_null());
+    let (notes, all) = (notes.count(), voices.len());
+    assert!(all > 100 && notes * 10 > all * 9, "{notes} of {all}");
+}
+
+#[test]
 fn the_delay_moves_the_voice() {
     let folder = Folder::new();
     let microphone = voice(&folder, &MARTINILLO.voice(0.0));
