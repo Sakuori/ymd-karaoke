@@ -147,6 +147,13 @@ const TOGETHER: f32 = 0.03 * RATE as f32;
 
 impl Limiter {
     fn limit(&mut self, sample: f32) -> f32 {
+        // The decoder never gives anything else, but if it did it would stay in the power, and
+        // nobody would hear anything more.
+        let sample = if sample.is_finite() {
+            sample.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
         self.peak = sample.abs().max(self.peak * (1.0 - 1.0 / REMEMBERS));
         self.power += (sample * sample - self.power) / TOGETHER;
         let peak = PEAK / self.peak.max(PEAK);
@@ -258,6 +265,34 @@ mod tests {
         }
         let sound = play(&arrivals, 1200);
         assert_eq!(sound.len(), 57_600);
+    }
+
+    #[test]
+    fn what_is_not_a_number_does_not_stay() {
+        let sane = |sample: f32| sample.abs() <= PEAK;
+        for strange in [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MAX,
+            f32::MIN,
+        ] {
+            let mut limiter = Limiter::default();
+            assert_eq!(limiter.limit(0.1), 0.1);
+            assert!(sane(limiter.limit(strange)), "{strange}");
+            // A second later it is as if it had never come.
+            let after = (0..RATE).map(|_| limiter.limit(0.1)).last();
+            assert_eq!(after, Some(0.1), "{strange}");
+
+            // Nor does it get out through what joins two sounds.
+            let mut voice = Voice::new().unwrap();
+            voice.add(&[0.1, strange], false);
+            voice.add(&[0.1; 480], true);
+            for place in 0..482 {
+                let [sample] = voice.sound.sum(place, &[1.0]);
+                assert!(sane(sample), "{strange} at {place}: {sample}");
+            }
+        }
     }
 
     #[test]
