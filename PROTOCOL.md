@@ -169,6 +169,8 @@ Con `--share`, cada `sound` trae 100 ms de voz:
 
 **`"opus":[]`** son 100 ms sin voz: nadie canta, no se comparte, o se canta sin micrófono. La línea llega igual, para que quien oye sepa por dónde va la canción.
 
+**El lugar no siempre avanza 100 ms.** Si el sonido se corta un momento en el equipo de quien canta, porque está muy ocupado, la siguiente puede empezar antes de donde terminaba la anterior: es donde sigue la canción. Hay que llevarlas todas igual.
+
 Una `sound` sale entre 0,2 y 0,3 s después de cantada. Ese rato sirve para saber si lo que se oyó era una voz: lo que sale de los parlantes no se comparte cuando nadie canta, y el comienzo de una palabra no se pierde. Mientras alguien canta, lo que se cuele va con su voz. En el primer medio segundo de música todavía no se sabe cuánto se cuela, y no se comparte nada. Si además suena la voz original por parlantes, puede tomarla por alguien en los primeros 3 s.
 
 Después de `{"do":"share","on":false}` puede llegar una `sound` con voz que ya se había escrito. Todas las siguientes van vacías.
@@ -231,7 +233,7 @@ Lo mismo que `sing`, sin `voice` ni `sound`. `playing` lleva siempre `"microphon
 | La voz tiembla en el camino, o los relojes de los dos equipos no van igual | Se mantiene entre 0,4 y 1,5 s detrás de la última voz, lo menos que el camino permita. Para eso la canción va hasta 5 milésimas más rápida o más lenta, que no se nota |
 | Falta un trozo | Lo completa hasta 100 ms, y luego calla. La música sigue |
 | Un trozo llega tarde | No suena |
-| Queda a más de 1,5 s de la última voz, o toda llega tarde durante un segundo | Salta, adelante o atrás, con un fundido corto, y dice otra vez `playing` con el lugar nuevo |
+| Queda a más de 1,5 s de la última voz, o toda llega tarde durante un segundo, o se corta y vuelve cuatro veces en 3 s | Salta, adelante o atrás, con un fundido corto, y dice otra vez `playing` con el lugar nuevo |
 | La voz se corta | La música sigue 2 s y se pausa con `waiting`. Cuando vuelve, sigue sola |
 
 `why` tiene aquí estos valores:

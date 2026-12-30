@@ -32,6 +32,10 @@ const LINE: i64 = 100 * MS;
 const PART: i64 = 250 * MS;
 const PARTS: usize = 64;
 const LATE: usize = 4;
+/// If the voice runs out so many times in the last parts, it will go on so: it is a little late,
+/// and to get it back with the speed would take a minute. Once is only something that was late.
+const DRY: usize = 4;
+const LATELY: usize = 12;
 /// It needs to have seen so many to know something.
 const ENOUGH: usize = 8;
 
@@ -62,12 +66,16 @@ struct Part {
     most: i64,
     /// Where the voice ended at the start.
     newest: i64,
+    /// The times that the voice ran out.
+    dry: usize,
 }
 
 pub struct Pace {
     /// Samples that were given since the last jump.
     given: i64,
     parts: VecDeque<Part>,
+    /// There is no voice for the next block.
+    dry: bool,
     speed: f64,
     moving: bool,
 }
@@ -77,6 +85,7 @@ impl Default for Pace {
         Self {
             given: 0,
             parts: VecDeque::new(),
+            dry: false,
             speed: 1.0,
             moving: false,
         }
@@ -94,14 +103,20 @@ impl Pace {
         // Against the sound that was given, and not the place, it doesn't matter how fast it went.
         let voice = newest - self.given;
         self.see(voice, newest);
+        self.runs_out(ahead < block);
         let lead = place - self.given;
         let usual = newest - (START - GIVEN);
         if ahead > TOO_FAR - GIVEN {
             *self = Self::default();
             return Next::Jump(usual);
         }
-        if self.comes_late(newest, lead) {
-            let place = self.place_of_late().map_or(usual, |place| place.min(usual));
+        let late = if self.comes_late(newest, lead) {
+            Some(LATE + 1)
+        } else {
+            self.stutters().then_some(LATELY)
+        };
+        if let Some(parts) = late {
+            let place = self.place_of(parts).map_or(usual, |place| place.min(usual));
             *self = Self::default();
             return Next::Jump(place);
         }
@@ -125,9 +140,26 @@ impl Pace {
                     least: voice,
                     most: voice,
                     newest,
+                    dry: 0,
                 });
             }
         }
+    }
+
+    fn runs_out(&mut self, dry: bool) {
+        if dry
+            && !self.dry
+            && let Some(last) = self.parts.back_mut()
+        {
+            last.dry += 1;
+        }
+        self.dry = dry;
+    }
+
+    /// Now there is voice, and now there isn't.
+    fn stutters(&self) -> bool {
+        let last = self.parts.iter().rev().take(LATELY);
+        !self.dry && last.map(|part| part.dry).sum::<usize>() >= DRY
     }
 
     /// For a second the voice came, but some of each line was already over.
@@ -156,9 +188,9 @@ impl Pace {
         1.0 + (away as f64 / SOON).clamp(-FASTEST, FASTEST)
     }
 
-    /// Where the song should be by what was seen in the last second alone.
-    fn place_of_late(&mut self) -> Option<i64> {
-        let old = self.parts.len().saturating_sub(LATE + 1);
+    /// Where the song should be by what was seen in the last parts alone.
+    fn place_of(&mut self, last: usize) -> Option<i64> {
+        let old = self.parts.len().saturating_sub(last);
         self.parts.drain(..old);
         self.right().map(|right| self.given + right)
     }
@@ -242,6 +274,27 @@ mod tests {
             let (least, _) = between(&behind[1000 + more as usize / 10 + 150..]);
             assert!(least > GIVEN / MS, "{more}: {least}");
         }
+    }
+
+    #[test]
+    fn if_the_voice_runs_out_again_and_again_it_goes_back() {
+        // Who sings was cut for a moment, and the road trembles: only some of the lines are late.
+        for (tremble, more) in [(250, 250), (400, 300)] {
+            let late = |line: i64| {
+                let tremble = line * 7919 % tremble;
+                Some(tremble + if line < 100 { 0 } else { more })
+            };
+            let (behind, jumps) = follow(60, 1.0, late);
+            assert_eq!(jumps, 1, "{tremble} {more}");
+            let out = |behind: &[i64]| behind.iter().filter(|ms| **ms < GIVEN / MS).count();
+            let now = out(&behind[1000..1500]);
+            assert!(now < 100, "{tremble} {more}: {now}");
+            assert_eq!(out(&behind[1500..]), 0, "{tremble} {more}");
+        }
+
+        // What is late once doesn't move the song.
+        let once = |line: i64| Some(if line == 100 { 900 } else { 0 });
+        assert_eq!(follow(60, 1.0, once).1, 0);
     }
 
     #[test]

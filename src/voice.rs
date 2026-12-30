@@ -7,8 +7,8 @@ use crate::packets::{STEP, Unpacker};
 use crate::reel::Reel;
 use crate::tracks::RATE;
 
-/// A packet goes right after the one before if its place is not further than this. In a silence
-/// it goes to its exact place, so this is all that a voice can be out of it.
+/// A packet goes right after the one before if its place is not further than this. After anything
+/// that was not the voice it goes to its exact place, so this is all that it can be out of it.
 const TREMBLES: i64 = 10 * MS;
 /// The packets that are made up when they are lost, each one quieter.
 const MADE_UP: u32 = 5;
@@ -66,7 +66,8 @@ impl Voice {
                 continue;
             };
             let away = step.place - end;
-            if away > TREMBLES {
+            let trembles = if self.lost == 0 { TREMBLES } else { 0 };
+            if away > trembles {
                 self.make_up(usize::try_from(away).map_or(STEP, |away| away.min(STEP)))?;
                 continue;
             }
@@ -81,7 +82,7 @@ impl Voice {
                 continue;
             };
             // The start of one that came late is over.
-            let over = if away < -TREMBLES { -away } else { 0 };
+            let over = if away < -trembles { -away } else { 0 };
             let over = usize::try_from(over).unwrap_or(0);
             let cut = over > 0 || self.lost > 0;
             self.lost = 0;
@@ -257,6 +258,31 @@ mod tests {
         }
         let sound = play(&arrivals, 1200);
         assert_eq!(sound.len(), 57_600);
+    }
+
+    #[test]
+    fn after_a_hole_it_goes_to_its_exact_place() {
+        // From a line on, all of them come 7 ms later than they should.
+        let mut lines = sung(tone, 12);
+        for (ms, _) in &mut lines[6..] {
+            *ms += 7;
+        }
+        // How much later the tone is, as near to those 7 ms as it can be: it is the same again
+        // each 4.5 ms. The encoder puts 6.5 ms before it.
+        let late = |skip: i64| {
+            let sound = play(&arrive(&lines, |ms| ms == skip), 1100);
+            let alike = |late: i64| -> f32 {
+                let places = 750 * MS..1050 * MS;
+                let pairs = places.map(|i| (sound[i as usize], tone((i - 312 - late) as usize)));
+                pairs.map(|(a, b)| a * b).sum()
+            };
+            let near = 7 * MS - 109..7 * MS + 109;
+            let best = near.max_by(|a, b| alike(*a).total_cmp(&alike(*b)));
+            best.unwrap() as f32 / MS as f32
+        };
+        // While the voice goes on nothing moves, and after a hole it is right.
+        assert!((late(-1) - 7.0).abs() > 1.0, "{}", late(-1));
+        assert!((late(607) - 7.0).abs() < 0.2, "{}", late(607));
     }
 
     #[test]
