@@ -252,7 +252,7 @@ Todo es obligatorio menos `points`, y un campo que no está aquí se rechaza.
 
 | Campo | Qué se admite |
 |---|---|
-| `name`, `author` | De 1 a 40 caracteres, sin contar los espacios de los lados. Sin saltos de línea, controles, caracteres invisibles ni los que cambian la dirección del texto |
+| `name`, `author` | De 1 a 40 caracteres, sin contar los espacios de los lados. Sin saltos de línea, controles ni los que cambian la dirección del texto. Un carácter invisible solo vale donde una escritura o un emoji lo usa: uno que une o que elige la forma, detrás de su letra |
 | `license` | Solo `CC-BY-4.0` |
 | Colores | `#rrggbb` |
 | `eye` | La mitad del ancho y del alto de un ojo: de 8 a 40 y de 8 a 50. Con 19 y 27 mide lo mismo que en los personajes de ymd |
