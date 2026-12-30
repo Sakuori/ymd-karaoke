@@ -153,8 +153,7 @@ impl<M: Music> Follower<M> {
     }
 
     pub fn take(&mut self, line: Line) {
-        // What is out of the song is of nobody.
-        if line.place() < self.length && !self.over {
+        if !self.over {
             self.arrivals.take(line);
         }
     }

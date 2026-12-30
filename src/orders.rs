@@ -38,6 +38,11 @@ pub trait Asked: DeserializeOwned + Send + 'static {
     /// What a longer one is taken for. Without this it is an error.
     const TOO_LONG: Option<Self> = None;
 
+    /// The same for one that is not right.
+    fn forgives(_line: &[u8]) -> Option<Self> {
+        None
+    }
+
     fn stops(&self) -> bool;
     fn pauses(&self) -> bool;
     /// Its numbers are those that it can have.
@@ -227,7 +232,7 @@ fn read<O: Asked>(mut input: impl BufRead, orders: &SyncSender<Result<O, Told>>,
                 skip(&mut input, &mut line);
                 Ok(order)
             }
-            None => parse(&line),
+            None => parse(&line).or_else(|error| O::forgives(&line).ok_or(error)),
         };
         if order.as_ref().is_ok_and(O::pauses) {
             // From the first one on, if there are many.

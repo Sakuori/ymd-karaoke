@@ -66,6 +66,16 @@ impl Asked for Order {
     /// It can only be a voice, that somebody else made. It says at least that ymd is there.
     const TOO_LONG: Option<Self> = Some(Self::Alive);
 
+    /// A voice that has something else inside is thrown away too.
+    fn forgives(line: &[u8]) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Asks {
+            r#do: String,
+        }
+        let asks: Asks = serde_json::from_slice(line).ok()?;
+        (asks.r#do == "sound").then_some(Self::Alive)
+    }
+
     fn stops(&self) -> bool {
         *self == Self::Stop
     }
@@ -113,8 +123,9 @@ pub fn hear(
         let wait = if hall.on.is_some() { TICK } else { REST };
         match orders.next(wait)? {
             Heard::Order(Order::Sound { ms, opus }) => {
-                // What is not a voice is thrown away: it comes from somebody else.
-                if let Some(line) = Line::read(ms, &opus) {
+                // What is not a voice of this song is thrown away: it comes from somebody else.
+                let line = Line::read(ms, &opus);
+                if let Some(line) = line.filter(|_| ms < hall.length) {
                     hall.sound(line)?;
                 }
             }
@@ -319,6 +330,51 @@ impl<W: Write> Hall<'_, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::events::Kind;
+    use std::io::Cursor;
+
+    fn asked(line: &str) -> Result<Heard<Order>, Told> {
+        let mut orders = Orders::new(Cursor::new(format!("{line}\n"))).unwrap();
+        orders.next(Duration::from_secs(10))
+    }
+
+    #[test]
+    fn a_voice_that_is_not_right_is_thrown_away() {
+        let right = Order::Sound {
+            ms: 100,
+            opus: vec!["AAAA".into()],
+        };
+        let line = r#"{"do":"sound","ms":100,"opus":["AAAA"]}"#;
+        assert_eq!(asked(line).unwrap(), Heard::Order(right));
+        for line in [
+            r#"{"do":"sound","ms":1e30,"opus":[]}"#,
+            r#"{"do":"sound","ms":1e999,"opus":[]}"#,
+            r#"{"do":"sound","ms":99999999999999999999,"opus":[]}"#,
+            r#"{"do":"sound","ms":12300.5,"opus":[]}"#,
+            r#"{"do":"sound","ms":"100","opus":[]}"#,
+            r#"{"do":"sound","ms":100,"opus":[1]}"#,
+            r#"{"do":"sound","ms":100,"opus":null}"#,
+            r#"{"do":"sound","ms":100,"opus":[],"more":{"a":[1]}}"#,
+            r#"{"opus":[],"do":"sound"}"#,
+        ] {
+            let heard = asked(line).unwrap();
+            assert_eq!(heard, Heard::Order(Order::Alive), "{line}");
+        }
+        // Only a voice is of somebody else.
+        for line in [
+            "",
+            "sound",
+            r#"{"do":"sound","ms":100,"opus":[]"#,
+            r#"{"ms":100,"opus":[]}"#,
+            r#"{"do":["sound"],"ms":100,"opus":[]}"#,
+            r#"{"do":"sounds","ms":100,"opus":[]}"#,
+            r#"{"do":"play","microphone":true}"#,
+            r#"{"do":"volume","music":2,"voice":1}"#,
+            r#"{"do":"volume","music":"sound","voice":1}"#,
+        ] {
+            assert_eq!(asked(line).unwrap_err().kind, Kind::Internal, "{line}");
+        }
+    }
 
     #[test]
     fn an_output_is_tried_every_two_seconds() {

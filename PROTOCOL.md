@@ -212,7 +212,7 @@ De menos de 4 KB. Una más larga se descarta sin terminar el programa.
 
 **El latido** es el de `sing`: a los 2 s sin ninguna orden se pausa con `silence`, y a los 30 s termina. `sound` también cuenta.
 
-**Lo que llega es de otra persona.** Una `sound` con un lugar fuera de la canción, más de cinco paquetes o algo que no es base64 se descarta. Un paquete que no es Opus de 20 ms cuenta como perdido. La voz nunca pasa de un volumen parecido al de una canción fuerte, mande lo que mande.
+**Lo que llega es de otra persona.** Una `sound` con un lugar fuera de la canción, más de cinco paquetes, algo que no es base64, un número que no es entero, un campo de más o cualquier otro valor que no va ahí se descarta: no abre la salida, y solo cuenta para el latido. Las demás órdenes que no se entienden son un error, como en `sing`. Un paquete que no es Opus de 20 ms cuenta como perdido. La voz nunca pasa de un volumen parecido al de una canción fuerte, mande lo que mande.
 
 ### Lo que dice
 

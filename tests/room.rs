@@ -757,6 +757,20 @@ fn each_time_that_the_voice_stops_it_waits_for_more() {
 }
 
 #[test]
+fn what_is_out_of_the_song_opens_nothing() {
+    // This output does not open, so it would be told.
+    let args = ["--output", "nothing", "--shift", "5000"];
+    let mut hearing = Hearing(Singing::with_song("hear", &args, &[]));
+    let length = hearing.0.wait("ready")["ms"].as_i64().unwrap();
+    for ms in [length, length + 1, 18_000, 1_000_000, -100] {
+        hearing.sound(ms, &[]);
+    }
+    hearing.0.order(&json!({ "do": "stop" }));
+    let (_, line) = hearing.0.next();
+    assert_eq!(line, json!({ "type": "done", "ended": false }));
+}
+
+#[test]
 fn it_closes_alone_without_ymd() {
     let mut hearing = Hearing::start(&[]);
     hearing.0.wait("ready");
@@ -829,6 +843,16 @@ fn a_rude_singer_does_not_break_it() {
         "A".repeat(200_000)
     )
     .unwrap();
+    for (ms, opus) in [
+        ("1e30", "[]"),
+        ("99999999999999999999", "[]"),
+        ("12300.5", "[]"),
+        ("100", "[1]"),
+        ("100", "null"),
+        ("100", "[],\"more\":1"),
+    ] {
+        writeln!(orders, "{{\"do\":\"sound\",\"ms\":{ms},\"opus\":{opus}}}").unwrap();
+    }
     hearing.0.order(&json!({ "do": "pause" }));
     while hearing
         .0
