@@ -9,6 +9,8 @@ Lo que ymd y `ymd-karaoke` se dicen. El programa hace una sola cosa por ejecuci�
 | `listen` | Solo escucha al micrófono, para ver su nivel antes de cantar |
 | `delay` | Mide el retraso entre la salida de sonido y el micrófono |
 | `devices` | Dice qué micrófonos y salidas hay |
+| `template` | Deja lo necesario para dibujar un personaje |
+| `character` | Revisa un personaje dibujado y deja lo que ymd enseña |
 
 `ymd-karaoke --version` escribe `ymd-karaoke` y la versión. Todas las demás ejecuciones llevan `--protocol 1`.
 
@@ -199,6 +201,127 @@ No abre ninguno: solo pregunta al sistema cuáles hay.
 
 `id` sirve para `--microphone` y `--output`, y para guardar el retraso de cada pareja. Los nombres pueden llevar el de una persona, así que no van a ningún registro.
 
+## `template`
+
+```
+ymd-karaoke template --protocol 1 --out carpeta
+```
+
+Deja tres archivos en una carpeta que ya existe y donde no están: no escribe encima de ninguno. Dice `ready` y `done`.
+
+| Archivo | Qué es |
+|---|---|
+| `sheet.png` | La hoja donde se pinta: 2048×1280, transparente |
+| `guide.png` | La misma hoja con las casillas y las articulaciones, para ponerla de capa debajo |
+| `character.json` | Los datos, con los colores de siempre, sin puntos y con el nombre y el autor vacíos |
+
+### La hoja
+
+Cada pieza se pinta en su casilla, sin tocar su borde. Un píxel es una unidad del personaje, que mide 1130 de alto. `R` es el lado del micrófono, a la derecha de quien mira.
+
+| Pieza | Casilla (x, y, ancho, alto) | Articulación, dentro de la casilla |
+|---|---|---|
+| `head` | 0, 0, 640, 640 | Cuello: 320, 540 |
+| `torso` | 640, 0, 512, 640 | Cadera: 256, 500 |
+| `legR` | 1152, 0, 448, 640 | Cadera: 200, 90 |
+| `legL` | 1600, 0, 448, 640 | Cadera: 248, 90 |
+| `armR` | 0, 640, 400, 640 | Hombro: 200, 90 |
+| `armL` | 400, 640, 400, 640 | Hombro: 200, 90 |
+| `foreR` | 800, 640, 400, 640 | Codo: 200, 550 |
+| `foreL` | 1200, 640, 400, 640 | Codo: 200, 90 |
+
+Con `armL` o `legL` vacía se usa la de `R` en espejo. Las otras seis son obligatorias. De 1600 en adelante, en la segunda fila, no se pinta nada.
+
+### `character.json`
+
+```json
+{
+  "version": 1,
+  "name": "Luna",
+  "author": "Ana",
+  "license": "CC-BY-4.0",
+  "face": {
+    "ink": "#2a1840", "white": "#fffaf0", "iris": "#6b3fb0", "brow": "#3b2358",
+    "lips": "#5a1f3f", "tongue": "#ee7f7a", "eye": [19, 27]
+  },
+  "points": { "mouth": [338, 452] }
+}
+```
+
+Todo es obligatorio menos `points`, y un campo que no está aquí se rechaza.
+
+| Campo | Qué se admite |
+|---|---|
+| `name`, `author` | De 1 a 40 caracteres, sin contar los espacios de los lados. Sin saltos de línea, controles, caracteres invisibles ni los que cambian la dirección del texto |
+| `license` | Solo `CC-BY-4.0` |
+| Colores | `#rrggbb` |
+| `eye` | La mitad del ancho y del alto de un ojo: de 8 a 40 y de 8 a 50. Con 19 y 27 mide lo mismo que en los personajes de ymd |
+| `points` | Los de la tabla, y cada uno es optativo. Son píxeles de la hoja entera, y valen con decimales |
+
+| Punto | Sin él | Pieza | Hasta dónde puede ir |
+|---|---|---|---|
+| `eyes` | `[302,390] [374,390]` | `head` | Su casilla |
+| `mouth` | `[338,452]` | `head` | Su casilla |
+| `neck` | `[900,169]` | `torso` | Su casilla |
+| `shoulderL`, `shoulderR` | `[797,193]` `[999,193]` | `torso` | Su casilla, y `L` a la izquierda de `R` |
+| `hipL`, `hipR` | `[836,517]` `[954,517]` | `torso` | Su casilla, y `L` a la izquierda de `R` |
+| `elbow` | `[200,905]` | `armR` | De 105 a 245 por debajo del hombro, y a 60 como mucho hacia un lado |
+| `floor` | `[1352,455]` | `legR` | De 219 a 511 por debajo de la cadera. Solo cuenta su altura |
+| `mic` | `[1042,915]` | `foreR` | De 166 a 388 del codo, y como mucho 160 más que del hombro al codo: con un antebrazo más largo, el micrófono no llegaría a la boca |
+
+Esos límites van del 60 al 140 % de lo que miden los personajes que vienen con ymd.
+
+## `character`
+
+```
+ymd-karaoke character --protocol 1 --in carpeta --out carpeta
+```
+
+| Argumento | Qué es |
+|---|---|
+| `--in` | La carpeta de quien dibuja. Solo se leen `character.json` y `sheet.png` |
+| `--out` | Otra carpeta que ya existe y donde no están los tres archivos |
+
+Dice `ready` y `done`. Los archivos no son válidos hasta `done`: si no llega a decirlo, ymd borra la carpeta.
+
+| Archivo | Qué es |
+|---|---|
+| `sheet.png` | Las piezas a la mitad de tamaño, recortadas y juntas, en 1024×1024 como mucho. Pesa menos de 1 MB: si con todos sus colores pesa más, se queda con 256 |
+| `small.png` | `sheet.png` a la mitad, con las piezas en el mismo orden y 64 colores. Unos 13 KB |
+| `character.json` | Los datos con la forma de `Character`, de `characters.ts` de ymd, más `author` y `license` |
+
+**`small.png` se dibuja con los mismos datos.** Todo está en píxeles de `sheet.png`, así que `x`, `y`, `w` y `h` de cada pieza, que son pares, se multiplican por 0.5. En ymd eso es `scale: 0.5` en su `Sheet`.
+
+Los dos dibujos se escriben desde los píxeles: solo llevan la cabecera, la paleta si tienen, el dibujo y el final. Lo que tiene menos del 3 % de opacidad (8 de 255) cuenta como vacío y se quita: los pinceles suaves y las gomas lo dejan lejos del dibujo, y en el escenario no se ve.
+
+### Qué PNG se admite
+
+- De 4 MB como mucho (4 194 304 bytes), y `character.json`, de 8 KB (8192).
+- De 2048×1280 justos, con 8 bits por color y transparencia: RGBA, gris con transparencia, o bien RGB, gris o paleta si dicen qué color es transparente (`tRNS`). Entrelazado también. Los colores se leen como sRGB.
+- Sin animación, sin partes obligatorias que no se conozcan y sin nada después del final. El texto, los perfiles de color, los datos EXIF y las demás partes optativas se admiten, pero ni se abren ni pasan.
+
+El tamaño, la cabecera y las partes se miran antes de abrir el dibujo, y un dibujo que ocupa más de lo que dice se rechaza en cuanto se pasa. El peor de los que valen tarda alrededor de 1 s y usa unos 33 MB.
+
+### Lo que puede estar mal
+
+```json
+{"type":"error","kind":"character","why":"edge","piece":"head","detail":"a piece is cut by the border of its cell"}
+```
+
+Dice solo lo primero que encuentra: mira los archivos, luego los datos y al final el dibujo, casilla por casilla. `piece` solo está cuando el fallo es de una pieza.
+
+| `why` | Qué pasa |
+|---|---|
+| `missing` | Falta `character.json` o `sheet.png`, o no se puede leer |
+| `size` | Uno de los dos pesa demasiado, o la hoja no mide 2048×1280 |
+| `data` | `character.json` no se entiende o trae algo que no se admite |
+| `text` | Falta el nombre o el autor, es muy largo o lleva algo que no es texto |
+| `point` | Un punto está fuera de su casilla o deja un cuerpo imposible. Trae `piece` |
+| `format` | `sheet.png` no es un PNG de los que se admiten |
+| `empty` | Una casilla obligatoria no tiene nada pintado. Trae `piece` |
+| `edge` | Lo pintado toca el borde de su casilla, así que saldría cortado. Trae `piece` |
+| `outside` | Hay algo pintado donde no hay casilla |
+
 ## Errores
 
 ```json
@@ -217,6 +340,7 @@ No abre ninguno: solo pregunta al sistema cuáles hay.
 | `unheard` | `delay` no oyó los tonos | Ajustar el retraso a mano |
 | `silence` | Pasó el tiempo del latido sin órdenes | Nada: ymd no estaba |
 | `memory`, `disk` | No alcanzó la memoria o el disco | Liberar espacio |
+| `character` | `character` no admite el personaje. Trae `why` y a veces `piece`: están en su apartado | Decir qué pieza es y cómo arreglarla |
 | `internal` | Un fallo del programa, o una orden o un argumento que no entiende | Reportarlo |
 
 ## Para probar sin sonido
@@ -230,4 +354,4 @@ Lo usan las pruebas de este repositorio y sirven para las de ymd:
 
 ## Cambios
 
-Agregar un campo, una línea o un `why` nuevos no cambia el número: ymd ignora lo que no conoce. Quitar o cambiar algo lo sube.
+Agregar una palabra, un campo, una línea o un `why` nuevos no cambia el número: ymd ignora lo que no conoce. Quitar o cambiar algo lo sube.
