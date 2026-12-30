@@ -6,9 +6,11 @@
 //!   devices or those that pretend, `clock` tells which moment of the song is heard, `leak` tells
 //!   a voice from the speakers, and `orders` what ymd asks.
 //! - `score` counts the points. The program does not use it: it belongs to `ymd-core`.
+//! - `characters` checks and cuts what somebody paints to sing with it.
 
 pub mod args;
 pub mod beat;
+pub mod characters;
 pub mod clock;
 pub mod delay;
 pub mod devices;

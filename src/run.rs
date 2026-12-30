@@ -6,6 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::ExitCode;
 
 use crate::args::{self, Args};
+use crate::characters::{character, template};
 use crate::delay::delay;
 use crate::devices::{Side, list};
 use crate::events::{Event, Failure, Kind, PROTOCOL, Speaker, Told};
@@ -56,6 +57,14 @@ fn work(args: Vec<OsString>, speaker: &mut Speaker<io::Stdout>) -> Result<(), Fa
                 microphones: &list(Side::Microphone)?,
                 outputs: &list(Side::Output)?,
             })?;
+            speaker.say(&Event::Done { ended: None })
+        }
+        Args::Template(out) => {
+            template(&out, speaker)?;
+            speaker.say(&Event::Done { ended: None })
+        }
+        Args::Character(args) => {
+            character(&args, speaker)?;
             speaker.say(&Event::Done { ended: None })
         }
     }
