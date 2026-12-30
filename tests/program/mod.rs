@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -175,7 +175,7 @@ impl Singing {
 
     pub fn play(&mut self, microphone: bool) -> Value {
         self.order(&json!({ "do": "play", "microphone": microphone }));
-        self.wait("playing")
+        self.wait_there("playing")
     }
 
     pub fn next(&mut self) -> (Instant, Value) {
@@ -190,6 +190,24 @@ impl Singing {
                 return line;
             }
             assert!(line["type"] != "error" && line["type"] != "done", "{line}");
+        }
+    }
+
+    /// The same, while it says that ymd is there: in a busy computer a device can take longer to
+    /// open than what the program waits for an order.
+    pub fn wait_there(&mut self, kind: &str) -> Value {
+        let end = Instant::now() + LONG;
+        loop {
+            assert!(Instant::now() < end, "it does not say {kind}");
+            match self.said.recv_timeout(Duration::from_millis(500)) {
+                Ok((_, line)) if line["type"] == kind => return line,
+                Ok((_, line)) => {
+                    assert!(line["type"] != "error" && line["type"] != "done", "{line}");
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => panic!("it is gone"),
+            }
+            self.order(&json!({ "do": "alive" }));
         }
     }
 
