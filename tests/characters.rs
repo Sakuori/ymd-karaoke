@@ -228,6 +228,33 @@ fn a_character_is_only_pictures() {
     assert_eq!(why(&Folder::with(&more, &sheet)), "data");
 }
 
+/// It is false if this computer does not let who runs the tests make one.
+fn link(to: &Path, at: &Path) -> bool {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+    #[cfg(windows)]
+    if let Err(error) = std::os::windows::fs::symlink_file(to, at) {
+        // In Windows only an administrator can, or a computer for developers.
+        assert_eq!(error.raw_os_error(), Some(1314), "{error}");
+        eprintln!("links are not tested: {error}");
+        return false;
+    }
+    true
+}
+
+#[test]
+fn a_link_is_not_followed() {
+    // What is at the other end is right, so only the link can be wrong.
+    let far = Folder::with(&data(), &png(&boxes()));
+    for file in ["sheet.png", "character.json"] {
+        let drawn = Folder::with(&data(), &png(&boxes()));
+        std::fs::remove_file(drawn.0.join(file)).unwrap();
+        if link(&far.0.join(file), &drawn.0.join(file)) {
+            assert_eq!(why(&drawn), "missing");
+        }
+    }
+}
+
 #[test]
 fn a_huge_picture_is_not_opened() {
     let start = Instant::now();

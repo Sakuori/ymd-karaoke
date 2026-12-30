@@ -105,8 +105,9 @@ fn read(folder: &Path, name: &str, most: u64) -> Result<Vec<u8>, Told> {
     let missing = |why: &str| Told::character(Fault::Missing, None, format!("{name}: {why}"));
     let lost = |error: io::Error| missing(&error.kind().to_string());
     let path = folder.join(name);
-    // A pipe or a device could never end.
-    if !fs::metadata(&path).map_err(lost)?.is_file() {
+    // A pipe or a device could never end, and a link of a stranger can go anywhere, even to another
+    // computer.
+    if !fs::symlink_metadata(&path).map_err(lost)?.is_file() {
         return Err(missing("not a file"));
     }
     let mut body = Vec::new();
