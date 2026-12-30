@@ -16,7 +16,7 @@ use ymd_karaoke::arrivals::{Line, MS};
 use ymd_karaoke::clock::{Anchor, Clock, Moment};
 use ymd_karaoke::events::Told;
 use ymd_karaoke::follow::{BLOCK, Follower, Music, Start, Turn};
-use ymd_karaoke::pace::{GIVEN, START};
+use ymd_karaoke::pace::{GIVEN, MOST, START};
 use ymd_karaoke::packets::{Packet, STEP, Unpacker};
 use ymd_karaoke::pitch::{self, Live};
 use ymd_karaoke::reel::Reel;
@@ -162,8 +162,13 @@ struct Heard {
 /// Hears lines that arrive each one at its time, in milliseconds since the song started for who
 /// sings, with a device so many times faster than the clock of the singer.
 fn hear(lines: &[(f64, Said)], seconds: usize, speed: f64) -> Heard {
+    hear_with(START, lines, seconds, speed)
+}
+
+/// The same, for who waits for so much voice to start.
+fn hear_with(voice: i64, lines: &[(f64, Said)], seconds: usize, speed: f64) -> Heard {
     let start = Start {
-        voice: START,
+        voice,
         after: None,
         length: (seconds * RATE) as i64,
     };
@@ -500,6 +505,56 @@ fn a_singer_that_stops_and_goes_on_is_heard_again() {
     assert!((230..=260).contains(&blocks), "{blocks}");
 }
 
+#[test]
+fn who_waited_for_more_voice_loses_none_of_it() {
+    for start in [START, START + 400 * MS, MOST] {
+        let mut lines = arrive(&SUNG);
+        delay(&mut lines, |i| chance(i) * 300.0);
+        let heard = hear_with(start, &lines, SECONDS, 1.0);
+        assert_eq!(heard.jumps, 0, "{start}");
+        let noticed = notice(compared(&VOICE), compared(&heard.voice));
+        assert!(
+            noticed.holes == 0 && noticed.noise == 0,
+            "{start}: {noticed:?}"
+        );
+
+        // After a jump it is as far behind the voice as when it started.
+        let then = SUNG.iter().filter(|(ms, _)| *ms >= 10_000);
+        let sung: Vec<Said> = SUNG[..40].iter().chain(then.take(40)).cloned().collect();
+        let heard = hear_with(start, &arrive_in_turn(&sung), SECONDS, 1.0);
+        assert_eq!(heard.jumps, 1, "{start}");
+        // Each line arrives when its end is sung.
+        let away = 40.0 * 100.0 - sung[40].0 as f64 - 100.0;
+        let (_, late) = heard.late.iter().find(|(there, _)| *there > 9000).unwrap();
+        let behind = late - away - (start / MS) as f64;
+        assert!(behind.abs() <= 110.0, "{start}: {behind}");
+    }
+}
+
+#[test]
+fn a_singer_that_goes_somewhere_else_is_followed_at_once() {
+    // Without a pause, which can be lost on the road.
+    for (from, to) in [(9000, 6000), (15_000, 3000), (9000, 8000), (4000, 12_000)] {
+        let before = from - 3000..from;
+        let first = SUNG.iter().filter(|(ms, _)| before.contains(ms));
+        let then = SUNG.iter().filter(|(ms, _)| *ms >= to).take(30);
+        let sung: Vec<Said> = first.chain(then).cloned().collect();
+        let heard = hear(&arrive_in_turn(&sung), SECONDS, 1.0);
+        assert_eq!(heard.jumps, 1, "{from} to {to}");
+        // Its first three lines say that it is there, and what sounded until then was given.
+        let mut steps = heard.late.windows(2);
+        let went = steps.position(|pair| (pair[1].0 - pair[0].0).abs() > 100);
+        assert!(
+            (250..=350).contains(&went.unwrap()),
+            "{from} to {to}: {went:?}"
+        );
+        let there = (to as usize + 1000) * MS as usize..(to as usize + 2500) * MS as usize;
+        let (late, alike) = furthest(&VOICE[there.clone()], &heard.voice[there]);
+        assert!(late.abs() < 20.0, "{from} to {to}: {late} ms");
+        assert!(alike > 0.9, "{from} to {to}: {alike}");
+    }
+}
+
 /// The lines of a program that hears, given each one at its time.
 struct Hearing(Singing);
 
@@ -744,6 +799,12 @@ fn a_rude_singer_does_not_break_it() {
     let all = hearing.follow(&from(3000)[..15]);
     let place = of(&all, "playing")[0]["ms"].as_i64().unwrap();
     assert!((2990..3300).contains(&place), "{place}");
+}
+
+/// Lines that arrive one after another, wherever they are from.
+fn arrive_in_turn(lines: &[Said]) -> Vec<(f64, Said)> {
+    let times = (0..).map(|i| f64::from(i) * 100.0);
+    times.zip(lines.iter().cloned()).collect()
 }
 
 /// The sound of some lines, one after another.

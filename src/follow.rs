@@ -142,7 +142,7 @@ impl<M: Music> Follower<M> {
             voice: Voice::new()?,
             arrivals: Arrivals::default(),
             between: Between::default(),
-            pace: Pace::default(),
+            pace: Pace::new(start.voice),
             place: None,
             comes: true,
             start: start.voice,

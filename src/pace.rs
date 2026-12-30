@@ -15,11 +15,12 @@ use crate::arrivals::MS;
 pub const GIVEN: i64 = 120 * MS;
 /// How far behind the voice what is heard goes: the least and the most.
 const LEAST: i64 = 400 * MS;
-const MOST: i64 = 1400 * MS;
-/// Further than this, the song jumps.
-const TOO_FAR: i64 = 1500 * MS;
+pub const MOST: i64 = 1400 * MS;
 /// The voice that it needs to start.
 pub const START: i64 = 600 * MS;
+/// When it goes behind by so much more than what it started with, the song jumps. With less, the
+/// lines that come late at the start would throw away the voice of who waited the most.
+const FURTHER: i64 = 900 * MS;
 /// How long before it is needed the last voice has to be there.
 const SPARE: i64 = 60 * MS;
 /// Without a voice for this long the song waits for it.
@@ -71,6 +72,13 @@ struct Part {
 }
 
 pub struct Pace {
+    /// How far behind the voice what is heard goes at the start, and after each jump: who has a
+    /// bad road starts with more.
+    cushion: i64,
+    /// What was given and is not heard yet. At the start it is nothing.
+    unheard: i64,
+    /// Where the voice ended the last time.
+    newest: i64,
     /// Samples that were given since the last jump.
     given: i64,
     parts: VecDeque<Part>,
@@ -80,9 +88,12 @@ pub struct Pace {
     moving: bool,
 }
 
-impl Default for Pace {
-    fn default() -> Self {
+impl Pace {
+    pub fn new(cushion: i64) -> Self {
         Self {
+            cushion,
+            unheard: 0,
+            newest: i64::MIN,
             given: 0,
             parts: VecDeque::new(),
             dry: false,
@@ -90,13 +101,28 @@ impl Default for Pace {
             moving: false,
         }
     }
-}
 
-impl Pace {
+    /// Goes on from another place, and nothing of what was seen until now is true there.
+    fn jump(&mut self, place: i64) -> Next {
+        *self = Self {
+            unheard: self.unheard,
+            newest: self.newest,
+            ..Self::new(self.cushion)
+        };
+        Next::Jump(place)
+    }
+
     /// What to do with the next block, of so many samples, which starts at `place`. The voice is
     /// known until `newest`.
     pub fn next(&mut self, newest: i64, place: i64, block: i64) -> Next {
         let ahead = newest - place;
+        let usual = newest - (self.cushion - GIVEN);
+        let goes_back = newest < self.newest;
+        self.newest = newest;
+        // Who sings went back, and here there is no voice left.
+        if goes_back && ahead < block {
+            return self.jump(usual);
+        }
         if ahead < -PATIENCE {
             return Next::Wait;
         }
@@ -105,10 +131,8 @@ impl Pace {
         self.see(voice, newest);
         self.runs_out(ahead < block);
         let lead = place - self.given;
-        let usual = newest - (START - GIVEN);
-        if ahead > TOO_FAR - GIVEN {
-            *self = Self::default();
-            return Next::Jump(usual);
+        if ahead + self.unheard > self.cushion + FURTHER {
+            return self.jump(usual);
         }
         let late = if self.comes_late(newest, lead) {
             Some(LATE + 1)
@@ -117,10 +141,10 @@ impl Pace {
         };
         if let Some(parts) = late {
             let place = self.place_of(parts).map_or(usual, |place| place.min(usual));
-            *self = Self::default();
-            return Next::Jump(place);
+            return self.jump(place);
         }
         self.given += block;
+        self.unheard = (self.unheard + block).min(GIVEN);
         let wanted = self.wanted(lead);
         self.speed += (wanted - self.speed).clamp(-SMOOTH, SMOOTH);
         Next::Go(self.speed)
@@ -206,14 +230,24 @@ mod tests {
     /// than they should, and a device that goes at `speed`. Gives how far behind the last voice
     /// what is heard went, for each block, and the jumps.
     fn follow(seconds: i64, speed: f64, late: impl Fn(i64) -> Option<i64>) -> (Vec<i64>, usize) {
-        let (mut pace, mut jumps, mut behind) = (Pace::default(), 0, Vec::new());
+        follow_with(START, seconds, speed, late)
+    }
+
+    fn follow_with(
+        start: i64,
+        seconds: i64,
+        speed: f64,
+        late: impl Fn(i64) -> Option<i64>,
+    ) -> (Vec<i64>, usize) {
+        let (mut pace, mut jumps, mut behind) = (Pace::new(start), 0, Vec::new());
         let mut place = 0.0;
-        let start = START - GIVEN;
         let mut line = 0;
         let mut newest = start;
         for block in 0..seconds * 100 {
-            // How much was sung since the start by the clock of the singer.
-            let now = (block as f64 * 10.0 / speed) as i64;
+            // How much was sung since the start by the clock of the singer. The device takes the
+            // first ones at once.
+            let unheard = (block * BLOCK).min(GIVEN);
+            let now = ((block * BLOCK - unheard) as f64 / MS as f64 / speed) as i64;
             while late(line).is_none_or(|late| line * 100 + 100 + late <= now) {
                 if late(line).is_some() {
                     newest = start + (line + 1) * LINE;
@@ -231,7 +265,7 @@ mod tests {
                 }
                 Next::Wait => panic!("it waits at {block}"),
             }
-            behind.push((newest - place as i64 + GIVEN) / MS);
+            behind.push((newest - place as i64 + unheard) / MS);
         }
         (behind, jumps)
     }
@@ -299,7 +333,7 @@ mod tests {
 
     #[test]
     fn a_voice_that_is_far_ahead_makes_it_jump() {
-        let mut pace = Pace::default();
+        let mut pace = Pace::new(START);
         assert_eq!(pace.next(1300 * MS, 0, BLOCK), Next::Go(1.0));
         let jump = pace.next(5000 * MS, 10 * MS, BLOCK);
         assert_eq!(jump, Next::Jump(4520 * MS));
@@ -307,8 +341,51 @@ mod tests {
     }
 
     #[test]
+    fn who_waited_for_more_voice_keeps_it() {
+        for start in (START..=MOST).step_by(200 * MS as usize) {
+            // The lines are those of a good road, or some of the first ones are late.
+            for tremble in [1, 30, 300, start / MS / 2] {
+                let late = |line: i64| Some(line * 7919 % tremble);
+                let (behind, jumps) = follow_with(start, 60, 1.0, late);
+                assert_eq!(jumps, 0, "{start} {tremble}");
+                assert!((behind[0] - start / MS).abs() <= 10, "{}", behind[0]);
+            }
+            // After a jump it is there again.
+            let mut pace = Pace::new(start);
+            assert_eq!(pace.next(start, 0, BLOCK), Next::Go(1.0));
+            let far = start + 5000 * MS;
+            let Next::Jump(place) = pace.next(far, BLOCK, BLOCK) else {
+                panic!("it does not jump");
+            };
+            assert_eq!(far - place, start - GIVEN);
+            assert_eq!(pace.next(far, place, BLOCK), Next::Go(1.0));
+        }
+    }
+
+    #[test]
+    fn who_sings_can_go_back() {
+        for back in [600, 1000, 3000, 10_000, 60_000] {
+            let mut pace = Pace::new(START);
+            let (mut place, mut newest) = (100_000 * MS, 100_480 * MS);
+            for _ in 0..100 {
+                assert_eq!(pace.next(newest, place, BLOCK), Next::Go(1.0));
+                (place, newest) = (place + BLOCK, newest + BLOCK);
+            }
+            newest -= back * MS;
+            let there = Next::Jump(newest - (START - GIVEN));
+            assert_eq!(pace.next(newest, place, BLOCK), there, "{back}");
+            let place = newest - (START - GIVEN);
+            assert_eq!(pace.next(newest, place, BLOCK), Next::Go(1.0));
+        }
+        // So little is only the clock of the singer, and there is still voice.
+        let mut pace = Pace::new(START);
+        assert_eq!(pace.next(480 * MS, 0, BLOCK), Next::Go(1.0));
+        assert_eq!(pace.next(450 * MS, BLOCK, BLOCK), Next::Go(1.0));
+    }
+
+    #[test]
     fn without_a_voice_it_waits_after_two_seconds() {
-        let mut pace = Pace::default();
+        let mut pace = Pace::new(START);
         let blocks = (0..1000).take_while(|block| {
             let next = pace.next(480 * MS, block * BLOCK, BLOCK);
             matches!(next, Next::Go(_))
