@@ -312,7 +312,7 @@ Dice solo lo primero que encuentra: mira los archivos, luego los datos y al fina
 
 | `why` | Qué pasa |
 |---|---|
-| `missing` | Falta `character.json` o `sheet.png`, o no se puede leer |
+| `missing` | Falta `character.json` o `sheet.png`, es un enlace o no se puede leer |
 | `size` | Uno de los dos pesa demasiado, o la hoja no mide 2048×1280 |
 | `data` | `character.json` no se entiende o trae algo que no se admite |
 | `text` | Falta el nombre o el autor, es muy largo o lleva algo que no es texto |
