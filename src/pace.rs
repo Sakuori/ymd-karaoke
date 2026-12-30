@@ -21,6 +21,11 @@ pub const START: i64 = 600 * MS;
 /// When it goes behind by so much more than what it started with, the song jumps. With less, the
 /// lines that come late at the start would throw away the voice of who waited the most.
 const FURTHER: i64 = 900 * MS;
+/// After a cut the voice that waited comes at once, and the song starts again with the first of it. So
+/// it looks once more this long after, and with this much too far behind it jumps to where it would
+/// have started with all of it.
+const SETTLES: i64 = 500 * MS;
+const LEFT_BEHIND: i64 = 300 * MS;
 /// How long before it is needed the last voice has to be there.
 const SPARE: i64 = 60 * MS;
 /// Without a voice for this long the song waits for it.
@@ -82,6 +87,8 @@ pub struct Pace {
     /// Samples that were given since the last jump.
     given: i64,
     parts: VecDeque<Part>,
+    /// How much sound is left until it looks whether more voice came after a cut.
+    settles: Option<i64>,
     /// There is no voice for the next block.
     dry: bool,
     speed: f64,
@@ -96,9 +103,18 @@ impl Pace {
             newest: i64::MIN,
             given: 0,
             parts: VecDeque::new(),
+            settles: None,
             dry: false,
             speed: 1.0,
             moving: false,
+        }
+    }
+
+    /// The same, when the voice stopped and comes back.
+    pub fn again(cushion: i64) -> Self {
+        Self {
+            settles: Some(SETTLES),
+            ..Self::new(cushion)
         }
     }
 
@@ -132,6 +148,11 @@ impl Pace {
         self.runs_out(ahead < block);
         let lead = place - self.given;
         if ahead + self.unheard > self.cushion + FURTHER {
+            let jump = self.jump(usual);
+            self.settles = Some(SETTLES);
+            return jump;
+        }
+        if self.has_settled(block) && usual - place > LEFT_BEHIND {
             return self.jump(usual);
         }
         let late = if self.comes_late(newest, lead) {
@@ -168,6 +189,12 @@ impl Pace {
                 });
             }
         }
+    }
+
+    /// Whether it is the moment to look at what came after a cut.
+    fn has_settled(&mut self, block: i64) -> bool {
+        self.settles = self.settles.map(|left| left - block);
+        self.settles.take_if(|left| *left <= 0).is_some()
     }
 
     fn runs_out(&mut self, dry: bool) {
@@ -338,6 +365,44 @@ mod tests {
         let jump = pace.next(5000 * MS, 10 * MS, BLOCK);
         assert_eq!(jump, Next::Jump(4520 * MS));
         assert_eq!(pace.next(5000 * MS, 4520 * MS, BLOCK), Next::Go(1.0));
+    }
+
+    #[test]
+    fn what_waited_in_a_cut_does_not_leave_it_behind() {
+        // Eleven seconds with nothing, and then the last one comes line by line and very fast. It was
+        // waiting for it in silence, or it was not yet.
+        let far = 11_000 * MS;
+        let goes_on = || {
+            let mut pace = Pace::new(START);
+            assert_eq!(pace.next(START, 0, BLOCK), Next::Go(1.0));
+            (pace, BLOCK, 1)
+        };
+        let starts_again = || (Pace::again(START), far + LINE - START, 0);
+        for (mut pace, mut place, jumps_first) in [goes_on(), starts_again()] {
+            let (mut jumps, mut behind) = (0, 0);
+            for block in 0..200 {
+                // Ten lines in 50 ms, and one each 100 ms after that.
+                let lines = if block < 5 { block * 2 + 1 } else { 10 };
+                let newest = far + lines * LINE + (block - 5).max(0) / 10 * LINE;
+                match pace.next(newest, place, BLOCK) {
+                    Next::Go(speed) => place += (BLOCK as f64 * speed) as i64,
+                    Next::Jump(to) => (place, jumps) = (to, jumps + 1),
+                    Next::Wait => panic!("it waits at {block}"),
+                }
+                behind = (newest - place + pace.unheard) / MS;
+            }
+            assert_eq!(jumps, jumps_first + 1);
+            assert!((500..=700).contains(&behind), "{behind}");
+        }
+        // If nothing else was waiting, it stays.
+        let mut pace = Pace::again(START);
+        for block in 0..200 {
+            let newest = START + block / 10 * LINE;
+            assert!(matches!(
+                pace.next(newest, block * BLOCK, BLOCK),
+                Next::Go(_)
+            ));
+        }
     }
 
     #[test]
