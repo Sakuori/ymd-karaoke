@@ -139,7 +139,7 @@ pub fn read(file: &[u8]) -> Result<Data, Told> {
 fn text(given: Option<String>, what: &str) -> Result<String, Told> {
     let given = given.unwrap_or_default();
     let text = given.trim();
-    let why = if text.is_empty() {
+    let why = if text.chars().all(is_unseen_alone) {
         "is missing"
     } else if text.chars().count() > LETTERS {
         "is too long"
@@ -160,6 +160,11 @@ fn is_hidden(letter: char) -> bool {
             '\u{ad}' | '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
                 | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
         )
+}
+
+/// What only changes the letters around it. A text of nothing else cannot be seen.
+fn is_unseen_alone(letter: char) -> bool {
+    letter.is_whitespace() || matches!(letter, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}')
 }
 
 impl Points {
@@ -311,6 +316,8 @@ mod tests {
             "a\u{200f}b",
             "a\u{2028}b",
             "\u{200b}",
+            "\u{200d}",
+            "\u{200c} \u{fe0f}",
             "\u{feff}a\u{feff}",
             &longer,
         ] {
