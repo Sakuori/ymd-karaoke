@@ -87,6 +87,43 @@ impl<const C: usize> Resampler<C> {
     }
 }
 
+/// Reads a sound between its samples, at any place, so that it can go a little faster or slower.
+pub struct Between {
+    /// The filter as seen from each of some places, and from the one after the last.
+    filters: Vec<Vec<f32>>,
+    /// The one for a place, which is between two of those.
+    filter: Vec<f32>,
+}
+
+/// The samples that are needed on each side of a place.
+pub const AROUND: usize = 18;
+/// The places between two samples from where the filter is known.
+const PLACES: usize = 64;
+
+impl Default for Between {
+    fn default() -> Self {
+        let place = |i| filter(i as f64 / PLACES as f64, AROUND, CUT);
+        Self {
+            filters: (0..=PLACES).map(place).collect(),
+            filter: vec![0.0; 2 * AROUND],
+        }
+    }
+}
+
+impl Between {
+    /// How much each sample around a place counts. The first one is `AROUND - 1` before it.
+    pub fn at(&mut self, place: f64) -> &[f32] {
+        let place = place.fract() * PLACES as f64;
+        let (i, share) = (place as usize, place.fract() as f32);
+        if let Some([low, high]) = self.filters.get(i..i + 2) {
+            for ((slot, low), high) in self.filter.iter_mut().zip(low).zip(high) {
+                *slot = low + (high - low) * share;
+            }
+        }
+        &self.filter
+    }
+}
+
 /// A sinc under a Blackman window, seen from `place` between two samples. It adds up to one.
 fn filter(place: f64, half: usize, cut: f64) -> Vec<f32> {
     let weights: Vec<f64> = (0..2 * half)
@@ -155,6 +192,25 @@ mod tests {
                 .map(|([a], [b])| (a - b).abs())
                 .fold(0.0, f32::max);
             assert!(worst < 0.001, "{from} to {to}: {worst}");
+        }
+    }
+
+    #[test]
+    fn goes_a_little_faster_or_slower() {
+        let sound = tone(48_000, 5000.0, 0.5);
+        let mut between = Between::default();
+        for speed in [0.995, 1.0, 1.002] {
+            let mut worst = 0.0_f32;
+            for i in 0..20_000 {
+                let place = 100.0 + f64::from(i) * speed;
+                let first = place as usize + 1 - AROUND;
+                let window = &sound[first..first + 2 * AROUND];
+                let weights = between.at(place).iter().zip(window);
+                let read: f32 = weights.map(|(weight, [sample])| weight * sample).sum();
+                let wanted = (2.0 * PI * 5000.0 * place / 48_000.0).sin() * 0.5;
+                worst = worst.max((read - wanted as f32).abs());
+            }
+            assert!(worst < 0.001, "{speed}: {worst}");
         }
     }
 

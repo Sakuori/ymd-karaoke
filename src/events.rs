@@ -73,6 +73,8 @@ pub enum Why {
     Permission,
     Output,
     Silence,
+    /// The voice of who sings somewhere else does not come.
+    Waiting,
 }
 
 /// Why it could not finish, for whoever runs the program.

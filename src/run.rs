@@ -9,6 +9,7 @@ use crate::args::{self, Args};
 use crate::delay::delay;
 use crate::devices::{Side, list};
 use crate::events::{Event, Failure, Kind, PROTOCOL, Speaker, Told};
+use crate::hear::hear;
 use crate::listen::listen;
 use crate::orders::{Asked, Orders};
 use crate::prepare::prepare;
@@ -47,6 +48,7 @@ fn work(args: Vec<OsString>, speaker: &mut Speaker<io::Stdout>) -> Result<(), Fa
             speaker.say(&Event::Done { ended: None })
         }
         Args::Sing(args) => sing(&args, orders()?, speaker),
+        Args::Hear(args) => hear(&args, orders()?, speaker),
         Args::Listen(microphone) => listen(&microphone, orders()?, speaker),
         Args::Delay(args) => delay(&args, orders()?, speaker),
         Args::Devices => {

@@ -10,6 +10,7 @@ use crate::events::PROTOCOL;
 pub enum Args {
     Prepare(Prepare),
     Sing(Sing),
+    Hear(Hear),
     Listen(Microphone),
     Delay(Delay),
     Devices,
@@ -38,6 +39,19 @@ pub struct Sing {
     pub share: Option<bool>,
 }
 
+/// To hear somebody who sings somewhere else. It has no microphone.
+#[derive(Debug, PartialEq)]
+pub struct Hear {
+    /// The folder that `prepare` left.
+    pub song: PathBuf,
+    pub output: Output,
+    /// How loud the music and who sings are, from 0 to 1.
+    pub music: f32,
+    pub voice: f32,
+    /// How much later this copy of the song starts than that of the host, in milliseconds.
+    pub shift: i64,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Delay {
     pub microphone: Microphone,
@@ -46,7 +60,7 @@ pub struct Delay {
 }
 
 /// The microphone that was asked for. Only `parse` makes one, and opening it needs one: a word
-/// that is not given any can't open it.
+/// that is not given any, as `hear`, can't open it.
 ///
 /// ```compile_fail,E0423
 /// use ymd_karaoke::args::{Microphone, Which};
@@ -80,6 +94,8 @@ pub enum Output {
 
 /// How late a voice can come.
 pub const DELAYS: RangeInclusive<i64> = -500..=1000;
+/// How far two copies of a song can be, in milliseconds.
+const SHIFTS: RangeInclusive<i64> = -60_000..=60_000;
 
 /// The values that were given.
 #[derive(Default)]
@@ -180,6 +196,19 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
             }
             Args::Sing(sing)
         }
+        Some("hear") => {
+            let hear = Hear {
+                song: given.path("--song")?,
+                output: given.output()?,
+                music: given.volume("--music", 0.8)?,
+                voice: given.volume("--voice", 1.0)?,
+                shift: given.number("--shift", 0)?,
+            };
+            if !SHIFTS.contains(&hear.shift) {
+                return Err("--shift is out of range".into());
+            }
+            Args::Hear(hear)
+        }
         Some("listen") => Args::Listen(given.microphone()?),
         Some("delay") => Args::Delay(Delay {
             microphone: given.microphone()?,
@@ -242,6 +271,27 @@ mod tests {
             })
         );
         assert_eq!(
+            read("hear --protocol 1 --song s").unwrap(),
+            Args::Hear(Hear {
+                song: "s".into(),
+                output: Output::Default,
+                music: 0.8,
+                voice: 1.0,
+                shift: 0,
+            })
+        );
+        assert_eq!(
+            read("hear --protocol 1 --song s --output silent --music 0 --voice 0.5 --shift -1200")
+                .unwrap(),
+            Args::Hear(Hear {
+                song: "s".into(),
+                output: Output::Silent,
+                music: 0.0,
+                voice: 0.5,
+                shift: -1200,
+            })
+        );
+        assert_eq!(
             read("listen --protocol 1 --microphone-file f").unwrap(),
             Args::Listen(Microphone(Which::File("f".into())))
         );
@@ -281,6 +331,17 @@ mod tests {
             ),
             ("listen --protocol 1 --output silent", "unknown argument"),
             ("listen --protocol 1 --share 1", "unknown argument"),
+            ("hear --protocol 1", "--song is missing"),
+            ("hear --protocol 1 --song s --shift 60001", "out of range"),
+            (
+                "hear --protocol 1 --song s --microphone m",
+                "unknown argument",
+            ),
+            (
+                "hear --protocol 1 --song s --microphone-file f",
+                "unknown argument",
+            ),
+            ("hear --protocol 1 --song s --share 1", "unknown argument"),
             ("delay --protocol 1 --share 1", "unknown argument"),
         ] {
             let error = read(line).unwrap_err();
