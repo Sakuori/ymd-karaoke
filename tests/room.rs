@@ -26,7 +26,7 @@ use ymd_karaoke::share::Share;
 mod program;
 
 use program::song::{self, MARTINILLO};
-use program::{Folder, Singing, voice};
+use program::{Folder, LONG, Singing, voice};
 
 /// A line as it is said: its place and its packets.
 type Said = (i64, Vec<String>);
@@ -587,6 +587,18 @@ impl Hearing {
         }
         all
     }
+
+    /// The same, and all that is said until there is a line of a type.
+    fn follow_until(&mut self, lines: &[Said], kind: &str) -> Vec<(Instant, Value)> {
+        let mut all = self.follow(lines);
+        let end = Instant::now() + LONG;
+        while of(&all, kind).is_empty() {
+            assert!(Instant::now() < end, "it does not say {kind}: {all:?}");
+            self.0.order(&json!({ "do": "alive" }));
+            all.extend(self.0.said.recv_timeout(Duration::from_millis(500)));
+        }
+        all
+    }
 }
 
 fn of<'a>(lines: &'a [(Instant, Value)], kind: &str) -> Vec<&'a Value> {
@@ -712,6 +724,36 @@ fn without_a_voice_it_waits_until_it_comes_back() {
     let all = hearing.follow(&from(9000)[..15]);
     let again = of(&all, "playing")[0]["ms"].as_i64().unwrap();
     assert!((8990..9500).contains(&again), "{again}");
+}
+
+#[test]
+fn it_goes_on_from_where_it_waited() {
+    let mut hearing = Hearing::start(&[]);
+    hearing.0.wait("ready");
+    let place = |all: &[(Instant, Value)], kind| of(all, kind)[0]["ms"].as_i64().unwrap();
+    let all = hearing.follow_until(&from(3000)[..12], "paused");
+    let waited = place(&all, "paused");
+    // It was the road, and not the singer: the voice comes from a second before that. It gives no
+    // more than what it needs to start.
+    let all = hearing.follow_until(&from(waited - 1000)[..19], "playing");
+    let again = place(&all, "playing");
+    let near = waited - 20..waited + 250;
+    assert!(near.contains(&again), "{again} after {waited}");
+}
+
+#[test]
+fn each_time_that_the_voice_stops_it_waits_for_more() {
+    let mut hearing = Hearing::start(&[]);
+    hearing.0.wait("ready");
+    // With 100 ms less than it needs it does not start, and then it needs 200 more.
+    for (i, lines) in (1..).zip([5, 7, 9, 11, 13, 13]) {
+        let all = hearing.follow_until(&from(2000 * i)[..lines], "paused");
+        assert_eq!(all.len(), 1, "{lines}: {all:?}");
+        assert_eq!(all[0].1["why"], "waiting", "{lines}");
+    }
+    // But never more than 1.4 seconds.
+    let all = hearing.follow_until(&from(14_000)[..15], "playing");
+    assert!(of(&all, "paused").is_empty(), "{all:?}");
 }
 
 #[test]

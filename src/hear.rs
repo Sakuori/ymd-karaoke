@@ -20,7 +20,7 @@ use crate::events::{Event, Failure, PROTOCOL, Speaker, Told, Why};
 use crate::follow::{self, Band, Come, Follower, News, Start};
 use crate::orders::{Asked, Heard, Orders, are_volumes};
 use crate::output::Target;
-use crate::pace::START;
+use crate::pace::{MOST, START};
 use crate::player::{Desk, Player};
 use crate::song::{self, Song};
 use crate::sounding::Sounding;
@@ -33,7 +33,6 @@ const REST: Duration = Duration::from_millis(200);
 const LINES: usize = 64;
 /// Each time that the voice stops coming it waits for some more of it to start, up to a most.
 const MORE: i64 = 200 * MS;
-const MOST: i64 = 1400 * MS;
 /// How long it waits to try again an output that does not open.
 const AGAIN: Duration = Duration::from_secs(2);
 /// Between two positions, in milliseconds, the song goes on by a tenth of a second. What is out of
@@ -106,7 +105,7 @@ pub fn hear(
         start: START,
         place: 0,
         waits: false,
-        failed: None,
+        tries: Tries::default(),
         on: None,
         speaker,
     };
@@ -140,6 +139,28 @@ pub fn hear(
     }
 }
 
+/// Those of an output that does not open.
+#[derive(Default)]
+struct Tries {
+    /// When the last one failed, since it sounded.
+    failed: Option<Moment>,
+}
+
+impl Tries {
+    fn is_soon(&self, now: Moment) -> bool {
+        self.failed.is_some_and(|failed| now < failed.after(AGAIN))
+    }
+
+    /// It is true if it is new: ymd is told only once.
+    fn fails(&mut self, now: Moment) -> bool {
+        self.failed.replace(now).is_none()
+    }
+
+    fn sounds(&mut self) {
+        self.failed = None;
+    }
+}
+
 struct Hall<'a, W> {
     args: &'a Hear,
     track: Arc<Track>,
@@ -152,8 +173,7 @@ struct Hall<'a, W> {
     /// because the voice stopped coming.
     place: i64,
     waits: bool,
-    /// When the output last failed, since it sounded.
-    failed: Option<Moment>,
+    tries: Tries,
     on: Option<On>,
     speaker: &'a mut Speaker<W>,
 }
@@ -170,15 +190,13 @@ struct On {
 impl<W: Write> Hall<'_, W> {
     fn sound(&mut self, line: Line) -> Result<(), Failure> {
         if self.on.is_none() {
-            let soon = |failed: Moment| Moment::now() < failed.after(AGAIN);
-            if self.failed.is_some_and(soon) {
+            if self.tries.is_soon(Moment::now()) {
                 return Ok(());
             }
             match self.open()? {
                 Ok(on) => self.on = Some(on),
                 Err(why) => {
-                    // It tries again by itself, and says it only once.
-                    if self.failed.replace(Moment::now()).is_none() {
+                    if self.tries.fails(Moment::now()) {
                         self.paused(why)?;
                     }
                     return Ok(());
@@ -273,12 +291,12 @@ impl<W: Write> Hall<'_, W> {
             }
         }
         if on.sounding.lost() {
-            self.failed = Some(Moment::now());
+            self.tries.fails(Moment::now());
             self.pause(Why::Output)?;
             return Ok(false);
         }
         if let Some(place) = place {
-            self.failed = None;
+            self.tries.sounds();
             let ms = place.clamp(0, self.length);
             // It tells a jump as if it started again.
             let told = on.sounding.told();
@@ -295,5 +313,27 @@ impl<W: Write> Hall<'_, W> {
         let end = on.ends.unwrap_or(self.length);
         // If it never sounded there is nothing to wait for.
         Ok(place.map_or(on.ends.is_some(), |place| place >= end))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_output_is_tried_every_two_seconds() {
+        let at = |ms: i64| Moment(ms * 1_000_000);
+        let mut tries = Tries::default();
+        assert!(!tries.is_soon(at(0)));
+        assert!(tries.fails(at(0)));
+        assert!(tries.is_soon(at(1999)));
+        assert!(!tries.is_soon(at(2000)));
+        assert!(!tries.fails(at(2000)));
+        assert!(tries.is_soon(at(3999)));
+        assert!(!tries.is_soon(at(4000)));
+        // Once it sounds it is told again.
+        tries.sounds();
+        assert!(!tries.is_soon(at(4000)));
+        assert!(tries.fails(at(4000)));
     }
 }
