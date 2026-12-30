@@ -14,7 +14,7 @@ use ymd_karaoke::delay::{TONES, tone};
 mod program;
 
 use program::song::{self, MARTINILLO};
-use program::{Folder, LONG, SONG, Singing, lines, prepare, program, run, voice};
+use program::{Folder, LONG, Singing, lines, prepare, program, run, voice};
 
 #[test]
 fn says_its_version() {
@@ -106,9 +106,9 @@ fn says_what_is_wrong_with_the_song() {
     let missing = Folder::new();
     let old = Folder::new();
     old.file("song.json", br#"{"version":2,"other":true}"#);
-    let broken = Folder::new();
+    let (song, broken) = (program::song(), Folder::new());
     for name in ["song.json", "voice.opus", "instrumental.opus"] {
-        let mut body = std::fs::read(SONG.join(name)).unwrap();
+        let mut body = std::fs::read(song.0.join(name)).unwrap();
         if name == "voice.opus" {
             body.truncate(3000);
         }
@@ -290,9 +290,12 @@ fn going_to_the_end_ends_the_song() {
 fn it_ends_if_nobody_reads_what_it_says() {
     let folder = Folder::new();
     let microphone = voice(&folder, &MARTINILLO.voice(0.0));
-    let mut command = program();
+    let (song, mut command) = (program::song(), program());
     command.args(["sing", "--protocol", "1", "--output", "silent", "--song"]);
-    command.arg(&*SONG).arg("--microphone-file").arg(microphone);
+    command
+        .arg(&song.0)
+        .arg("--microphone-file")
+        .arg(microphone);
     let command = command.stdin(Stdio::piped()).stdout(Stdio::piped());
     let mut child = command.spawn().unwrap();
     let mut orders = child.stdin.take().unwrap();
@@ -371,7 +374,7 @@ fn without_a_microphone_it_says_why() {
         json!({ "type": "paused", "ms": 0, "why": "microphone" })
     );
     let args = ["--microphone", "nothing", "--output", "nothing"];
-    let mut singing = Singing::start("sing", &args, &[("--song", &SONG)]);
+    let mut singing = Singing::with_song("sing", &args, &[]);
     singing.wait("ready");
     singing.order(&json!({ "do": "play", "microphone": true }));
     assert_eq!(singing.wait("paused")["why"], "microphone");
@@ -383,7 +386,8 @@ fn without_a_microphone_it_says_why() {
 fn only_numbers_come_out() {
     let folder = Folder::new();
     let microphone = voice(&folder, &MARTINILLO.voice(0.0));
-    let before = (folder.names(), std::fs::read_dir(&*SONG).unwrap().count());
+    let song = program::song();
+    let before = (folder.names(), song.names());
     let mut singing = Singing::sing(Some(&microphone), &["--voice", "1"]);
     singing.order(&json!({ "do": "seek", "ms": 3000 }));
     singing.play(true);
@@ -410,7 +414,7 @@ fn only_numbers_come_out() {
     assert!(seen > 20);
     singing.order(&json!({ "do": "stop" }));
     assert!(singing.end().1);
-    let after = (folder.names(), std::fs::read_dir(&*SONG).unwrap().count());
+    let after = (folder.names(), song.names());
     assert_eq!(before, after);
 }
 

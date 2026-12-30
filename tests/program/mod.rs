@@ -6,9 +6,9 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 #[path = "../../examples/try/song.rs"]
 pub mod song;
 
-use song::MARTINILLO;
+use self::song::MARTINILLO;
 
 /// More than anything takes, even if the computer is busy.
 pub const LONG: Duration = Duration::from_secs(60);
@@ -94,25 +94,28 @@ pub fn prepare(folder: &Folder, voice: &[f32], music: &[f32]) -> Output {
     output
 }
 
-/// The song that the tests sing, prepared only once. It stays in the folder of the build, as the
-/// program itself.
-pub static SONG: LazyLock<PathBuf> = LazyLock::new(|| {
-    let folder = Folder::new();
-    let output = prepare(&folder, &MARTINILLO.voice(0.0), &MARTINILLO.music());
-    assert!(output.status.success(), "{:?}", lines(&output));
-    let song = Path::new(env!("CARGO_TARGET_TMPDIR")).join("song");
-    std::fs::create_dir_all(&song).unwrap();
-    for name in folder.names() {
-        std::fs::copy(folder.0.join(&name), song.join(&name)).unwrap();
+/// The song that the tests sing. Those of a process that sing at the same time share it, and it is
+/// gone with the last one. Another process has its own.
+pub fn song() -> Arc<Folder> {
+    static SONG: Mutex<Weak<Folder>> = Mutex::new(Weak::new());
+    let mut shared = SONG.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(song) = shared.upgrade() {
+        return song;
     }
+    let song = Arc::new(Folder::new());
+    let output = prepare(&song, &MARTINILLO.voice(0.0), &MARTINILLO.music());
+    assert!(output.status.success(), "{:?}", lines(&output));
+    *shared = Arc::downgrade(&song);
     song
-});
+}
 
 /// The program while it runs.
 pub struct Singing {
     pub child: Child,
     pub orders: Option<ChildStdin>,
     pub said: Receiver<(Instant, Value)>,
+    /// The song that it has open, if it is that of the tests.
+    song: Option<Arc<Folder>>,
 }
 
 impl Singing {
@@ -139,16 +142,26 @@ impl Singing {
             child,
             orders,
             said,
+            song: None,
         }
+    }
+
+    /// The same, with the song of the tests.
+    pub fn with_song(word: &str, args: &[&str], paths: &[(&str, &Path)]) -> Self {
+        let song = song();
+        let mut all: Vec<(&str, &Path)> = vec![("--song", &song.0)];
+        all.extend(paths);
+        let mut singing = Self::start(word, args, &all);
+        singing.song = Some(song);
+        singing
     }
 
     /// Sings the song of the tests with a file in the place of the microphone.
     pub fn sing(microphone: Option<&Path>, args: &[&str]) -> Self {
-        let mut paths: Vec<(&str, &Path)> = vec![("--song", &SONG)];
-        paths.extend(microphone.map(|path| ("--microphone-file", path)));
+        let microphone = microphone.map(|path| ("--microphone-file", path));
         let mut all = vec!["--output", "silent"];
         all.extend(args);
-        let mut singing = Self::start("sing", &all, &paths);
+        let mut singing = Self::with_song("sing", &all, microphone.as_slice());
         let ready = singing.wait("ready");
         assert_eq!(ready["protocol"], 1);
         assert!((18_900..19_100).contains(&ready["ms"].as_i64().unwrap()));

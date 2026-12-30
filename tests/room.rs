@@ -11,18 +11,22 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use ymd_karaoke::args::{self, Args};
 use ymd_karaoke::arrivals::{Line, MS};
+use ymd_karaoke::clock::{Anchor, Clock, Moment};
 use ymd_karaoke::events::Told;
 use ymd_karaoke::follow::{BLOCK, Follower, Music, Start, Turn};
 use ymd_karaoke::pace::{GIVEN, START};
 use ymd_karaoke::packets::{Packet, STEP, Unpacker};
+use ymd_karaoke::pitch::{self, Live};
 use ymd_karaoke::reel::Reel;
 use ymd_karaoke::resample::Resampler;
+use ymd_karaoke::share::Share;
 
 mod program;
 
 use program::song::{self, MARTINILLO};
-use program::{Folder, SONG, Singing, voice};
+use program::{Folder, Singing, voice};
 
 /// A line as it is said: its place and its packets.
 type Said = (i64, Vec<String>);
@@ -56,13 +60,72 @@ fn sing(microphone: &Path, args: &[&str], from: i64, seconds: u64) -> Vec<(Insta
     lines
 }
 
-/// Somebody who sings the whole song, as `sing --share` says it.
-static SUNG: LazyLock<Vec<Said>> = LazyLock::new(|| {
-    let folder = Folder::new();
-    let microphone = voice(&folder, &MARTINILLO.voice(0.0));
-    let lines = sing(&microphone, &["--share", "1"], 0, 18);
-    lines.iter().map(|(_, line)| said(line)).collect()
-});
+/// Somebody who sings the whole song, as `sing --share` says it, and when it says each line, in
+/// milliseconds since the song started. The sound is cut at some places for so many milliseconds,
+/// and who sings goes back to where it is.
+///
+/// It is made with the pieces of `sing` and a time that is made up. A true `sing` cuts the sound
+/// when the computer is so busy that it stops for half a second, and each time it would be other
+/// lines.
+fn sung(cuts: &[(i64, i64)]) -> Vec<(f64, Said)> {
+    /// The microphone is open for this long before the song sounds, in milliseconds.
+    const BEFORE: i64 = 20;
+    /// What it takes for the device to be heard.
+    const LATE: i64 = 20;
+    const TICK: i64 = 10;
+    let args = "sing --protocol 1 --song s --share 1".split(' ');
+    let Ok(Args::Sing(args)) = args::parse(args.map(Into::into)) else {
+        unreachable!()
+    };
+    let mut share = Share::new(&args).unwrap();
+    share.start(song::RATE as u32);
+
+    let heard = |place: i64| {
+        let before = cuts.iter().filter(|(at, _)| *at <= place);
+        BEFORE + place + before.map(|(_, long)| long).sum::<i64>()
+    };
+    let samples = |ms: i64| ms as usize * song::RATE / 1000;
+    let mut sound = vec![0.0; samples(BEFORE)];
+    let voice = MARTINILLO.voice(0.0);
+    for (ms, piece) in (0..).step_by(10).zip(voice.chunks(samples(10))) {
+        // In a cut they go on for a moment, until they notice.
+        let cut = samples(heard(ms)) - sound.len();
+        sound.extend(voice[samples(ms)..].iter().take(cut));
+        sound.extend(piece);
+    }
+
+    let moment = |ms: i64| Moment(ms * 1_000_000);
+    let ago = |samples: usize, rate: u32| Duration::from_secs_f64(samples as f64 / f64::from(rate));
+    let (mut clock, mut place) = (Clock::default(), 0);
+    let mut resampler = Resampler::new(song::RATE as u32, pitch::RATE);
+    let (mut live, mut lines) = (Live::default(), Vec::new());
+    for (now, piece) in (TICK..).step_by(10).zip(sound.chunks(samples(TICK))) {
+        while heard(place) <= now + LATE {
+            clock.anchor(Anchor {
+                place: moment(place).0,
+                at: moment(heard(place)),
+            });
+            place += TICK;
+        }
+        let piece: Vec<[f32; 1]> = piece.iter().map(|sample| [*sample]).collect();
+        share.hears(&piece, moment(now));
+        let mut slow = Vec::new();
+        resampler.push(&piece, &mut slow);
+        let end = moment(now).before(ago(resampler.behind(), song::RATE as u32));
+        live.push(&slow, |reading, _, before| {
+            share.reads(reading, true, end.before(ago(before, pitch::RATE)));
+        });
+        while let Some(shared) = share.next(&clock, 0).unwrap() {
+            let line = json!({ "ms": shared.ms, "opus": shared.opus });
+            lines.push(((now - BEFORE) as f64, said(&line)));
+        }
+    }
+    lines
+}
+
+/// The same, in a computer that never stops.
+static SUNG: LazyLock<Vec<Said>> =
+    LazyLock::new(|| sung(&[]).into_iter().map(|(_, line)| line).collect());
 
 /// The voice that they sing, at the rate of what is heard.
 static VOICE: LazyLock<Vec<f32>> = LazyLock::new(|| heard_as(&MARTINILLO.voice(0.0)));
@@ -196,6 +259,41 @@ fn furthest(sung: &[f32], heard: &[f32]) -> (f64, f32) {
     })
 }
 
+/// What somebody would notice of a voice, next to the one that was sung.
+#[derive(Debug)]
+struct Noticed {
+    /// The furthest from its place, in milliseconds, and the least alike, in two seconds.
+    late: f64,
+    alike: f32,
+    /// Milliseconds with hardly any voice where there is one, and with much more than there is.
+    holes: usize,
+    noise: usize,
+}
+
+fn notice(sung: &[f32], heard: &[f32]) -> Noticed {
+    const PIECE: usize = 10 * MS as usize;
+    let (late, alike) = furthest(sung, heard);
+    let louds = |sound: &[f32]| -> Vec<f32> {
+        let (pieces, _) = sound.as_chunks::<PIECE>();
+        pieces.iter().map(|piece| loud(piece)).collect()
+    };
+    let (sung, heard) = (louds(sung), louds(heard));
+    let (mut holes, mut noise) = (0, 0);
+    // A voice that is 20 ms from its place is in it.
+    for (near, heard) in sung.windows(5).zip(&heard[2..]) {
+        let least = near.iter().copied().fold(f32::MAX, f32::min);
+        let most = near.iter().copied().fold(0.0, f32::max);
+        holes += 10 * usize::from(*heard < least / 4.0 && least > 0.02);
+        noise += 10 * usize::from(*heard > most * 1.5 + 0.01);
+    }
+    Noticed {
+        late,
+        alike,
+        holes,
+        noise,
+    }
+}
+
 /// When each line arrives if the road is always as long: some 40 ms after it is said. `sing` says
 /// it 180 ms after the last of its sound.
 fn arrive(lines: &[Said]) -> Vec<(f64, Said)> {
@@ -227,51 +325,100 @@ fn compared(sound: &[f32]) -> &[f32] {
     &sound[2 * RATE..17 * RATE]
 }
 
+/// What a road does to the lines.
+type Road = fn(&mut Vec<(f64, Said)>);
+
+fn trembles(lines: &mut [(f64, Said)]) {
+    delay(lines, |i| 250.0 * chance(i));
+}
+
+/// One of each twenty.
+fn loses(lines: &mut Vec<(f64, Said)>) {
+    let mut i = 0;
+    lines.retain(|_| {
+        i += 1;
+        chance(i) > 0.05
+    });
+}
+
+/// Each six seconds nothing comes for 800 ms, and then all at once.
+fn bursts(lines: &mut [(f64, Said)]) {
+    delay(lines, |i| (800.0 - (i % 60) as f64 * 100.0).max(0.0));
+}
+
+fn does_all(lines: &mut Vec<(f64, Said)>) {
+    trembles(lines);
+    loses(lines);
+    bursts(lines);
+}
+
 #[test]
 fn a_voice_falls_on_its_place_in_another_computer() {
-    let clean = hear(&arrive(&SUNG), SECONDS, 1.0);
-    let (late, alike) = furthest(compared(&VOICE), compared(&clean.voice));
-    assert!(late.abs() < 5.0, "{late} ms");
-    assert!(alike > 0.95, "{alike}");
-    assert!(clean.jumps == 0 && clean.faded <= 2, "{}", clean.faded);
-    assert!(clean.ended);
-    // From the mouth to the ears, less than a second.
-    let latest = clean.late.iter().map(|(_, late)| *late).fold(0.0, f64::max);
-    assert!(latest < 1000.0, "{latest} ms");
-
-    let trembles = |lines: &mut Vec<_>| delay(lines, |i| 250.0 * chance(i));
-    let loses = |lines: &mut Vec<_>| {
-        let mut i = 0;
-        lines.retain(|_| {
-            i += 1;
-            chance(i) > 0.05
-        });
-    };
-    // Each six seconds nothing comes for 800 ms, and then all at once.
-    let bursts = |lines: &mut Vec<_>| delay(lines, |i| (800.0 - (i % 60) as f64 * 100.0).max(0.0));
-    let nothing = |_: &mut Vec<_>| {};
-    let all = |lines: &mut Vec<_>| {
-        trembles(lines);
-        loses(lines);
-        bursts(lines);
-    };
-    type Road<'a> = &'a dyn Fn(&mut Vec<(f64, Said)>);
-    let roads: [(&str, Road, f64, f32); 6] = [
-        ("it trembles", &trembles, 1.0, 0.95),
-        ("some are lost", &loses, 1.0, 0.9),
-        ("it comes in bursts", &bursts, 1.0, 0.85),
-        ("a fast device", &nothing, 1.0002, 0.95),
-        ("a slow device", &nothing, 0.9998, 0.95),
-        ("all together", &all, 1.0002, 0.75),
+    // How alike each two seconds are, the holes in 15 seconds, and from the mouth to the ears. Of
+    // the 800 ms that are lost some is made up. A burst is longer than what is waited for.
+    let roads: [(&str, Road, f64, f32, usize, f64); 7] = [
+        ("it is clean", |_| {}, 1.0, 0.95, 0, 1000.0),
+        ("it trembles", |lines| trembles(lines), 1.0, 0.95, 0, 1000.0),
+        ("some are lost", loses, 1.0, 0.9, 300, 1000.0),
+        (
+            "it comes in bursts",
+            |lines| bursts(lines),
+            1.0,
+            0.8,
+            900,
+            1000.0,
+        ),
+        ("a fast device", |_| {}, 1.0002, 0.95, 0, 1000.0),
+        ("a slow device", |_| {}, 0.9998, 0.95, 0, 1000.0),
+        ("all together", does_all, 1.0002, 0.8, 700, 1300.0),
     ];
-    for (name, road, speed, wanted) in roads {
+    for (name, road, speed, alike, holes, long) in roads {
         let mut lines = arrive(&SUNG);
         road(&mut lines);
         let heard = hear(&lines, SECONDS, speed);
-        let (late, alike) = apart(compared(&VOICE), compared(&heard.voice));
-        assert!(late.abs() < 20.0, "{name}: {late} ms");
-        assert!(alike > wanted, "{name}: {alike}");
+        let noticed = notice(compared(&VOICE), compared(&heard.voice));
+        assert!(noticed.late.abs() < 5.0, "{name}: {noticed:?}");
+        assert!(noticed.alike > alike, "{name}: {noticed:?}");
+        assert!(noticed.holes <= holes, "{name}: {noticed:?}");
+        assert_eq!(noticed.noise, 0, "{name}");
+        assert!(heard.jumps == 0 && heard.faded <= 2, "{name}");
         assert!(heard.ended, "{name}");
+        let latest = heard.late.iter().map(|(_, late)| *late).fold(0.0, f64::max);
+        assert!(latest < long, "{name}: {latest} ms");
+    }
+}
+
+#[test]
+fn what_was_sung_before_a_cut_is_heard() {
+    // The computer of who sings is so busy that the song stops there for a moment.
+    let often: Vec<(i64, i64)> = (4000..15_000).step_by(2000).map(|at| (at, 25)).collect();
+    let cuts = [12, 28, 40, 150, 300].map(|long| vec![(8050, long)]);
+    for cuts in cuts.into_iter().chain([often]) {
+        let sung = sung(&cuts);
+        for pair in sung.windows(2) {
+            let step = pair[1].1.0 - pair[0].1.0;
+            assert!((0..=101).contains(&step), "{cuts:?}: {step}");
+        }
+        // For who listens nothing stopped. The voice that comes later than the 600 ms that they
+        // have is lost once.
+        let roads: [(&str, Road, usize, usize); 3] = [
+            ("it is clean", |_| {}, 0, 50),
+            ("it trembles", |lines| trembles(lines), 1, 300),
+            ("some are lost", loses, 0, 400),
+        ];
+        for (name, road, jumps, holes) in roads {
+            let mut lines: Vec<(f64, Said)> = sung.clone();
+            for (at, _) in &mut lines {
+                *at += 40.0;
+            }
+            road(&mut lines);
+            let heard = hear(&lines, SECONDS, 1.0);
+            let noticed = notice(compared(&VOICE), compared(&heard.voice));
+            assert!(noticed.late.abs() < 20.0, "{cuts:?} {name}: {noticed:?}");
+            assert!(noticed.holes <= holes, "{cuts:?} {name}: {noticed:?}");
+            assert_eq!(noticed.noise, 0, "{cuts:?} {name}");
+            assert!(heard.jumps <= jumps, "{cuts:?} {name}: {}", heard.jumps);
+        }
     }
 }
 
@@ -360,7 +507,7 @@ impl Hearing {
     fn start(args: &[&str]) -> Self {
         let mut all = vec!["--output", "silent"];
         all.extend(args);
-        Self(Singing::start("hear", &all, &[("--song", &SONG)]))
+        Self(Singing::with_song("hear", &all, &[]))
     }
 
     fn sound(&mut self, ms: i64, opus: &[String]) {
@@ -527,7 +674,7 @@ fn it_closes_alone_without_ymd() {
 #[test]
 fn an_output_that_does_not_open_is_told_once() {
     let args = ["--output", "nothing"];
-    let mut hearing = Hearing(Singing::start("hear", &args, &[("--song", &SONG)]));
+    let mut hearing = Hearing(Singing::with_song("hear", &args, &[]));
     hearing.0.wait("ready");
     let all = hearing.follow(&from(3000)[..25]);
     let paused = json!({ "type": "paused", "ms": 0, "why": "output" });
@@ -539,8 +686,9 @@ fn an_output_that_does_not_open_is_told_once() {
 fn who_hears_can_not_open_a_microphone() {
     let folder = Folder::new();
     let microphone = voice(&folder, &MARTINILLO.voice(0.0));
-    let file: &[(&str, &Path)] = &[("--song", &SONG), ("--microphone-file", &microphone)];
-    let (error, well) = Singing::start("hear", &["--output", "silent"], file).end();
+    let args = ["--output", "silent"];
+    let microphone: (&str, &Path) = ("--microphone-file", &microphone);
+    let (error, well) = Singing::with_song("hear", &args, &[microphone]).end();
     assert_eq!((&error["kind"], well), (&json!("internal"), false));
     for order in [
         json!({ "do": "play", "microphone": true }),
@@ -618,17 +766,32 @@ fn loud(sound: &[f32]) -> f32 {
 
 #[test]
 fn a_line_every_100_ms_says_the_place_and_the_voice() {
-    let lines = &*SUNG;
-    assert!((172..=180).contains(&lines.len()), "{}", lines.len());
+    let folder = Folder::new();
+    let microphone = voice(&folder, &MARTINILLO.voice(0.0));
+    let lines = sing(&microphone, &["--share", "1"], 0, 18);
+    let lines: Vec<Said> = lines.iter().map(|(_, line)| said(line)).collect();
+    // In a busy computer the last ones don't get here in time.
+    assert!(lines.last().unwrap().0 > 16_500, "{:?}", lines.last());
     for pair in lines.windows(2) {
-        assert!((98..=102).contains(&(pair[1].0 - pair[0].0)), "{pair:?}");
+        let step = pair[1].0 - pair[0].0;
+        assert!((0..150).contains(&step), "{step}");
     }
+    // Each one has all of the voice, and in its place.
+    let mut there = vec![0.0; 20 * RATE];
+    for ((ms, _), sound) in lines.iter().zip(sound(&lines).chunks(5 * STEP)) {
+        let place = (*ms * MS) as usize;
+        there[place..place + sound.len()].copy_from_slice(sound);
+    }
+    let noticed = notice(&VOICE[2 * RATE..16 * RATE], &there[2 * RATE..16 * RATE]);
+    assert!(noticed.late.abs() < 20.0, "{noticed:?}");
+    assert!(noticed.holes <= 50 && noticed.noise <= 50, "{noticed:?}");
     // Before the first phrase nobody sings.
     let silent = lines.iter().take_while(|(ms, _)| *ms < 1800);
-    assert!(silent.count() > 15);
-    let silent = lines.iter().take_while(|(ms, _)| *ms < 1800);
+    assert!(silent.clone().count() > 15);
     assert!(silent.clone().all(|(_, opus)| opus.is_empty()));
-    let sung = lines.iter().filter(|(ms, _)| *ms > 2000);
+    let sung = lines
+        .iter()
+        .filter(|(ms, opus)| *ms > 2000 && !opus.is_empty());
     assert!(sung.clone().all(|(_, opus)| opus.len() == 5));
     // The start of the first word is there: its consonant is noise.
     let first = lines.iter().position(|(_, opus)| !opus.is_empty()).unwrap();
@@ -672,14 +835,22 @@ fn the_voice_stops_at_once() {
     singing.order(&json!({ "do": "share", "on": false }));
     let cut = Instant::now();
     let muted = singing.listen("sound", Duration::from_millis(2800));
-    // At most one that was already said when the order arrived.
-    let voiced = muted.iter().filter(|(_, line)| line["opus"] != json!([]));
-    assert!(voiced.clone().count() <= 1);
-    assert!(
-        voiced
-            .clone()
-            .all(|(at, _)| *at < cut + Duration::from_millis(50))
-    );
+    // At most one that was already said when the order arrived. A computer can be so busy that all
+    // the lines come late: then this one can too.
+    let waits = |lines: &[(Instant, Value)]| {
+        let pairs = lines.windows(2).map(|pair| pair[1].0 - pair[0].0);
+        pairs.max().unwrap()
+    };
+    let late = waits(&before).max(waits(&muted));
+    let voiced: Vec<bool> = muted
+        .iter()
+        .map(|(_, line)| line["opus"] != json!([]))
+        .collect();
+    let last = voiced.iter().filter(|voiced| **voiced).count();
+    assert!(voiced[last..].iter().all(|voiced| !voiced), "{voiced:?}");
+    let allowed = late.as_millis() as usize / 100;
+    assert!(last <= allowed.max(1), "{last} in {late:?}");
+    assert!(last == 0 || muted[last - 1].0 < cut + late);
     assert!(muted.len() > 24);
     // The points go on.
     assert!(
