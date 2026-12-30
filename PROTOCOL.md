@@ -6,6 +6,7 @@ Lo que ymd y `ymd-karaoke` se dicen. El programa hace una sola cosa por ejecuci�
 |---|---|
 | `prepare` | Deja una canción lista para cantar: dos pistas comprimidas, notas y pulso |
 | `sing` | Hace sonar la canción y escucha al micrófono |
+| `hear` | Hace sonar la canción con la voz de alguien que la canta en otro equipo |
 | `listen` | Solo escucha al micrófono, para ver su nivel antes de cantar |
 | `delay` | Mide el retraso entre la salida de sonido y el micrófono |
 | `devices` | Dice qué micrófonos y salidas hay |
@@ -80,7 +81,7 @@ El archivo no trae la letra: sus tiempos los pone ymd. Con ellos decide **qué p
 
 ```
 ymd-karaoke sing --protocol 1 --song carpeta [--microphone ID] [--output ID]
-                 [--music 0.8] [--voice 0.2] [--delay 0]
+                 [--music 0.8] [--voice 0.2] [--delay 0] [--share 1]
 ```
 
 | Argumento | Qué es |
@@ -88,7 +89,8 @@ ymd-karaoke sing --protocol 1 --song carpeta [--microphone ID] [--output ID]
 | `--song` | La carpeta que dejó `prepare` |
 | `--microphone`, `--output` | Un `id` de `devices`. Sin ellos, los que el sistema use por defecto |
 | `--music`, `--voice` | El volumen de la música y el de la voz original, de 0 a 1. El programa ya aplica la curva del oído. Sin ellos, 0.8 y 0 |
-| `--delay` | El retraso de estos dispositivos, de -500 a 1000. Se resta al lugar de cada `voice` |
+| `--delay` | El retraso de estos dispositivos, de -500 a 1000. Se resta al lugar de cada `voice` y de cada `sound` |
+| `--share` | Con `1` dice también la voz, en líneas `sound`, para que otros la oigan. Con `0` dice solo el lugar hasta que se pida con `share`. Sin él no hay `sound` ni forma de pedirlo |
 
 Empieza **en pausa** y con el micrófono cerrado: no suena ni se oye nada hasta `play`.
 
@@ -103,6 +105,7 @@ Un objeto JSON por línea en `stdin`, de menos de 1 KB:
 | `{"do":"seek","ms":0}` | Va a otro lugar, y sigue sonando o en pausa como estaba. Si sonaba y es el final, la canción termina |
 | `{"do":"volume","music":0.8,"voice":0.2}` | Cambia los dos volúmenes |
 | `{"do":"delay","ms":120}` | Cambia el retraso, para ajustarlo de oído |
+| `{"do":"share","on":false}` | Deja de compartir la voz en el momento, y descarta lo que estaba por salir. Con `true` empieza de nuevo. Sin `--share` es un error |
 | `{"do":"alive"}` | No hace nada: dice que ymd sigue ahí |
 | `{"do":"stop"}` | Termina ya |
 
@@ -120,6 +123,7 @@ Una orden que no se entiende termina el programa con `internal`: es un fallo de 
 {"type":"position","ms":100}
 {"type":"voice","ms":133,"note":57.12,"level":0.61}
 {"type":"voice","ms":166,"note":null,"level":0.08}
+{"type":"sound","ms":203,"opus":["eAuC…","eJk1…","eGp0…","eF3x…","eKw9…"]}
 {"type":"paused","ms":5210,"why":"asked"}
 {"type":"done","ended":true}
 ```
@@ -130,10 +134,11 @@ Una orden que no se entiende termina el programa con `internal`: es un fallo de 
 | `playing` | Ya suena. `microphone` dice si el micrófono está abierto. También después de `seek`, si sonaba |
 | `position` | Unas 10 veces por segundo mientras suena: lo que se oye **ahora**, no lo que se mandó a la tarjeta de sonido. Entre dos, la ventana avanza sola |
 | `voice` | Unas 30 veces por segundo mientras el micrófono está abierto. `ms` es el lugar de la canción que se oía al cantar, ya corregido con el retraso. `note` es `null` si no hay un tono claro. `level` es el volumen de la voz, de 0 a 1 |
+| `sound` | Solo con `--share`, 10 veces por segundo mientras suena. Se explica abajo |
 | `paused` | Ya no suena y **el micrófono ya está cerrado**. También después de `seek`, si estaba en pausa |
 | `done` | La última. `ended` es `true` si la canción llegó al final y `false` si se pidió `stop` |
 
-Las `voice` y `position` que llegan antes de un `playing` o `paused` son del lugar anterior. Una `voice` puede llegar hasta 100 ms después de la `position` del mismo momento.
+Las `voice`, `position` y `sound` que llegan antes de un `playing` o `paused` son del lugar anterior. Una `voice` puede llegar hasta 100 ms después de la `position` del mismo momento.
 
 **`level`** va en decibelios: 0 es -60 dB o menos y 1 es lo más fuerte que cabe, así que 0.3 son 18 dB. El programa ya quitó lo que sale de los parlantes y entra al micrófono, porque sabe qué está sonando. Con quien calla, `level` queda en 0 aunque la música se cuele. Cuánto llega de los parlantes lo aprende con la música, en los ratos en que la voz original calla: tarda medio segundo de esos ratos. Por eso quien canta igual que la voz original se oye aunque ella suene, a cualquier volumen. Sin música con la que comparar, como en un comienzo a capela o con `--music` en 0, puede tomar por fuga a quien la copia muy de cerca.
 
@@ -151,7 +156,90 @@ Las `voice` y `position` que llegan antes de un `playing` o `paused` son del lug
 
 `play` abre de nuevo lo que falte. Para usar otro dispositivo se empieza otro `sing`.
 
-**Lo que nunca hace.** No escribe ningún archivo, no usa la red, y la voz no sale del programa: solo `note` y `level`.
+### La voz para otros
+
+Con `--share`, cada `sound` trae 100 ms de voz:
+
+| Campo | Qué es |
+|---|---|
+| `ms` | El lugar de la canción donde va la primera muestra que sale de los paquetes, ya corregido con el retraso, como en `voice` |
+| `opus` | Cinco paquetes de Opus de 20 ms, seguidos: mono, 48 kHz, unos 24 kbit/s, en base64 con relleno. Ninguno pasa de 130 bytes |
+
+**`"opus":[]`** son 100 ms sin voz: nadie canta, no se comparte, o se canta sin micrófono. La línea llega igual, para que quien oye sepa por dónde va la canción.
+
+Una `sound` sale entre 0,2 y 0,3 s después de cantada. Ese rato sirve para saber si lo que se oyó era una voz: lo que sale de los parlantes no se comparte cuando nadie canta, y el comienzo de una palabra no se pierde. Mientras alguien canta, lo que se cuele va con su voz. En el primer medio segundo de música todavía no se sabe cuánto se cuela, y no se comparte nada. Si además suena la voz original por parlantes, puede tomarla por alguien en los primeros 3 s.
+
+Después de `{"do":"share","on":false}` puede llegar una `sound` con voz que ya se había escrito. Todas las siguientes van vacías.
+
+**Lo que nunca hace.** No escribe ningún archivo ni usa la red. Sin `--share`, la voz no sale del programa: solo `note` y `level`. Con él, sale por `stdout`, y quien la lleva a otros es ymd. `listen` y `delay` nunca la comparten.
+
+## `hear`
+
+```
+ymd-karaoke hear --protocol 1 --song carpeta [--output ID]
+                 [--music 0.8] [--voice 1] [--shift 0]
+```
+
+Hace sonar la música de la copia propia con la voz que ymd le trae de otro equipo, cada una en su lugar. **No abre el micrófono**: no hay argumento ni orden para eso.
+
+| Argumento | Qué es |
+|---|---|
+| `--song`, `--output` | Como en `sing`. De la canción usa solo la música |
+| `--music`, `--voice` | El volumen de la música y el de quien canta, de 0 a 1. Sin ellos, 0.8 y 1 |
+| `--shift` | Cuántos milisegundos después empieza la copia propia que la del anfitrión, de -60000 a 60000. Negativo si empieza antes |
+
+**`ms` es siempre un lugar de la canción del anfitrión**, en las órdenes y en las líneas. También el de `ready`, que es lo que dura ahí la copia propia.
+
+### Órdenes
+
+De menos de 4 KB. Una más larga se descarta sin terminar el programa.
+
+| Orden | Qué hace |
+|---|---|
+| `{"do":"sound","ms":12300,"opus":["…"]}` | 100 ms de voz, como los dijo `sing`. Con `"opus":[]` marca el lugar, y la música sigue |
+| `{"do":"volume","music":0.8,"voice":1}` | Cambia los dos volúmenes |
+| `{"do":"pause"}` | Pausa y olvida la voz que tenía. Es lo que se manda cuando quien canta se pausa o va a otro lugar. La próxima `sound` empieza de nuevo |
+| `{"do":"end"}` | Ya no viene más voz. Suena lo que queda y termina con `"ended":true` |
+| `{"do":"alive"}`, `{"do":"stop"}` | Como en `sing` |
+
+**No hay `play`.** Empieza solo cuando tiene 600 ms de voz por delante, y con 0,2 s más cada vez que la voz se cortó, hasta 1,4 s.
+
+**`end`.** Si la voz termina a menos de 2 s del final, la canción suena hasta el final. Si quien canta la dejó antes, termina con la última voz.
+
+**El latido** es el de `sing`: a los 2 s sin ninguna orden se pausa con `silence`, y a los 30 s termina. `sound` también cuenta.
+
+**Lo que llega es de otra persona.** Una `sound` con un lugar fuera de la canción, más de cinco paquetes o algo que no es base64 se descarta. Un paquete que no es Opus de 20 ms cuenta como perdido. La voz nunca pasa de un volumen parecido al de una canción fuerte, mande lo que mande.
+
+### Lo que dice
+
+Lo mismo que `sing`, sin `voice` ni `sound`. `playing` lleva siempre `"microphone":false`.
+
+```json
+{"type":"ready","protocol":1,"ms":241300}
+{"type":"playing","ms":12300,"microphone":false}
+{"type":"position","ms":12400}
+{"type":"paused","ms":15210,"why":"waiting"}
+{"type":"done","ended":true}
+```
+
+**Cómo sigue a quien canta:**
+
+| Qué pasa | Qué hace |
+|---|---|
+| La voz tiembla en el camino, o los relojes de los dos equipos no van igual | Se mantiene entre 0,4 y 1,5 s detrás de la última voz, lo menos que el camino permita. Para eso la canción va hasta 5 milésimas más rápida o más lenta, que no se nota |
+| Falta un trozo | Lo completa hasta 100 ms, y luego calla. La música sigue |
+| Un trozo llega tarde | No suena |
+| Queda a más de 1,5 s de la última voz, o toda llega tarde durante un segundo | Salta, adelante o atrás, con un fundido corto, y dice otra vez `playing` con el lugar nuevo |
+| La voz se corta | La música sigue 2 s y se pausa con `waiting`. Cuando vuelve, sigue sola |
+
+`why` tiene aquí estos valores:
+
+| `why` | Qué pasó | Qué puede hacer ymd |
+|---|---|---|
+| `asked` | Se pidió | Nada |
+| `waiting` | La voz dejó de llegar | Decir que se espera a quien canta |
+| `output` | No se pudo abrir la salida de sonido, o se desconectó | Decirlo. Mientras llegue voz lo intenta otra vez cada 2 s, sin repetirlo |
+| `silence` | Pasaron 2 s sin órdenes | Nada: sigue con la próxima `sound` |
 
 ## `listen`
 
@@ -225,9 +313,9 @@ Lo usan las pruebas de este repositorio y sirven para las de ymd:
 
 | Argumento | Qué hace |
 |---|---|
-| `--output silent` | Una salida que no suena, con su propio reloj |
+| `--output silent` | Una salida que no suena, con su propio reloj. También en `hear` |
 | `--microphone-file voz.pcm` | Un archivo en vez del micrófono, con el formato de `prepare`. En `sing` va con la canción: en el segundo 10 se oye el segundo 10 del archivo. Un segundo después de acabarse, se comporta como un micrófono desconectado |
 
 ## Cambios
 
-Agregar un campo, una línea o un `why` nuevos no cambia el número: ymd ignora lo que no conoce. Quitar o cambiar algo lo sube.
+Agregar una palabra, un argumento, una orden, un campo, una línea o un `why` no cambia el número: ymd ignora lo que no conoce. Quitar o cambiar algo lo sube.
