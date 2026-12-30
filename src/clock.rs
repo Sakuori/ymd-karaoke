@@ -76,6 +76,12 @@ impl Clock {
         let (start, since) = self.start?;
         (at >= since).then_some(at.0 - start)
     }
+
+    /// When a place of the song is heard, or was, if it sounds.
+    pub fn moment(&self, place: i64) -> Option<Moment> {
+        let (start, _) = self.start?;
+        Some(Moment(start.saturating_add(place)))
+    }
 }
 
 #[cfg(test)]
@@ -92,6 +98,7 @@ mod tests {
     fn knows_the_place_of_each_moment() {
         let mut clock = Clock::default();
         assert_eq!(clock.place(at(0)), None);
+        assert_eq!(clock.moment(0), None);
         clock.anchor(Anchor {
             place: 5000 * MS,
             at: at(100),
@@ -100,6 +107,7 @@ mod tests {
         assert_eq!(clock.place(at(350)), Some(5250 * MS));
         // Nothing sounded yet.
         assert_eq!(clock.place(at(99)), None);
+        assert_eq!(clock.moment(5250 * MS), Some(at(350)));
     }
 
     #[test]

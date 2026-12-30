@@ -1,5 +1,5 @@
-//! What ymd asks while it sings: one JSON object per line. Each one also says that ymd is there,
-//! and when they stop coming the microphone has to close.
+//! What ymd asks while the program runs: one JSON object per line. Each one also says that ymd is
+//! there, and when they stop coming the microphone has to close.
 //!
 //! The lines are read by a thread of their own. Another one watches: if the program itself gets
 //! stuck with the microphone open, say in a driver or because nobody reads what it says, it ends
@@ -8,11 +8,12 @@
 use std::io::{BufRead, Read};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use crate::args::DELAYS;
 use crate::events::{Kind, Told};
@@ -25,9 +26,25 @@ pub const ABSENCE: Duration = Duration::from_secs(30);
 const GRACE: Duration = Duration::from_millis(600);
 /// Nothing takes this long, not even a device that is slow to open.
 const STUCK: Duration = Duration::from_secs(10);
-/// No order is longer.
-const LONGEST: u64 = 1024;
 
+/// What can be asked to a word of the program.
+pub trait Asked: DeserializeOwned + Send + 'static {
+    /// No order is longer.
+    const LONGEST: u64;
+    /// Orders that wait to be looked at. The next ones are not read until there is room.
+    const WAITING: usize;
+    /// The one that ends it, which is also what it means that ymd is gone.
+    const STOP: Self;
+    /// What a longer one is taken for. Without this it is an error.
+    const TOO_LONG: Option<Self> = None;
+
+    fn stops(&self) -> bool;
+    fn pauses(&self) -> bool;
+    /// Its numbers are those that it can have.
+    fn is_right(&self) -> bool;
+}
+
+/// Those of who uses the microphone.
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Order {
@@ -36,14 +53,41 @@ pub enum Order {
     Seek { ms: u32 },
     Volume { music: f32, voice: f32 },
     Delay { ms: i64 },
+    Share { on: bool },
     Alive,
     Stop,
 }
 
+impl Asked for Order {
+    const LONGEST: u64 = 1024;
+    const WAITING: usize = 4096;
+    const STOP: Self = Self::Stop;
+
+    fn stops(&self) -> bool {
+        *self == Self::Stop
+    }
+
+    fn pauses(&self) -> bool {
+        *self == Self::Pause
+    }
+
+    fn is_right(&self) -> bool {
+        match self {
+            Self::Volume { music, voice } => are_volumes([*music, *voice]),
+            Self::Delay { ms } => DELAYS.contains(ms),
+            _ => true,
+        }
+    }
+}
+
+pub fn are_volumes(volumes: [f32; 2]) -> bool {
+    volumes.iter().all(|volume| (0.0..=1.0).contains(volume))
+}
+
 /// What comes from ymd.
 #[derive(Debug, PartialEq)]
-pub enum Heard {
-    Order(Order),
+pub enum Heard<O = Order> {
+    Order(O),
     /// Nothing yet.
     Nothing,
     /// It has been too long without an order.
@@ -52,8 +96,8 @@ pub enum Heard {
     Absence,
 }
 
-pub struct Orders {
-    lines: Receiver<Result<Order, Told>>,
+pub struct Orders<O = Order> {
+    lines: Receiver<Result<O, Told>>,
     life: Arc<Life>,
     /// When it was last looked at, by the clock on the wall: the other one can stop with the
     /// computer.
@@ -110,10 +154,10 @@ impl Life {
     }
 }
 
-impl Orders {
+impl<O: Asked> Orders<O> {
     pub fn new(input: impl BufRead + Send + 'static) -> Result<Self, Told> {
         let life = Arc::new(Life::new());
-        let (sender, lines) = mpsc::channel();
+        let (sender, lines) = mpsc::sync_channel(O::WAITING);
         let (reader, watcher) = (Arc::clone(&life), Arc::clone(&life));
         spawn("orders", move || read(input, &sender, &reader))?;
         spawn("watch", move || watch(&watcher))?;
@@ -132,7 +176,7 @@ impl Orders {
     }
 
     /// Waits for an order for as long as `wait`. When ymd closes the input, it asks to stop.
-    pub fn next(&mut self, wait: Duration) -> Result<Heard, Told> {
+    pub fn next(&mut self, wait: Duration) -> Result<Heard<O>, Told> {
         self.life.turn.store(self.life.now(), Ordering::Relaxed);
         match self.lines.recv_timeout(wait) {
             Ok(order) => {
@@ -140,7 +184,7 @@ impl Orders {
                 self.looked = SystemTime::now();
                 return Ok(Heard::Order(order?));
             }
-            Err(RecvTimeoutError::Disconnected) => return Ok(Heard::Order(Order::Stop)),
+            Err(RecvTimeoutError::Disconnected) => return Ok(Heard::Order(O::STOP)),
             Err(RecvTimeoutError::Timeout) => {}
         }
         let slept = self.looked.elapsed().unwrap_or_default();
@@ -149,7 +193,7 @@ impl Orders {
     }
 
     /// Each silence is told once.
-    fn silence(&mut self, without: Duration) -> Heard {
+    fn silence(&mut self, without: Duration) -> Heard<O> {
         if without >= ABSENCE {
             Heard::Absence
         } else if without >= SILENCE && !self.quiet {
@@ -167,25 +211,32 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Result<(), Told> {
     thread.map(drop).map_err(|e| Told::file(Kind::Memory, &e))
 }
 
-fn read(mut input: impl BufRead, orders: &Sender<Result<Order, Told>>, life: &Life) {
+fn read<O: Asked>(mut input: impl BufRead, orders: &SyncSender<Result<O, Told>>, life: &Life) {
     let mut line = Vec::new();
     loop {
         line.clear();
-        let read = input.by_ref().take(LONGEST).read_until(b'\n', &mut line);
+        let read = input.by_ref().take(O::LONGEST).read_until(b'\n', &mut line);
         // The input is closed, or broken, which is the same: ymd is gone.
         if read.unwrap_or(0) == 0 {
             break;
         }
         life.last.store(life.now(), Ordering::Relaxed);
-        let order = parse(&line);
-        if order == Ok(Order::Pause) {
+        let is_long = line.len() as u64 == O::LONGEST && !line.ends_with(b"\n");
+        let order = match O::TOO_LONG.filter(|_| is_long) {
+            Some(order) => {
+                skip(&mut input, &mut line);
+                Ok(order)
+            }
+            None => parse(&line),
+        };
+        if order.as_ref().is_ok_and(O::pauses) {
             // From the first one on, if there are many.
             let (first, relaxed) = (life.now(), Ordering::Relaxed);
             life.pause
                 .compare_exchange(NEVER, first, relaxed, relaxed)
                 .ok();
         }
-        let last = order.is_err() || order == Ok(Order::Stop);
+        let last = order.as_ref().map_or(true, O::stops);
         if orders.send(order).is_err() || last {
             break;
         }
@@ -193,18 +244,23 @@ fn read(mut input: impl BufRead, orders: &Sender<Result<Order, Told>>, life: &Li
     life.closed.store(true, Ordering::Relaxed);
 }
 
-fn parse(line: &[u8]) -> Result<Order, Told> {
+/// Goes to the end of a line without keeping it.
+fn skip(input: &mut impl BufRead, line: &mut Vec<u8>) {
+    while !line.is_empty() && !line.ends_with(b"\n") {
+        line.clear();
+        // If the input breaks nothing else is read, and the next one sees it.
+        input.take(1024).read_until(b'\n', line).ok();
+    }
+}
+
+fn parse<O: Asked>(line: &[u8]) -> Result<O, Told> {
     let wrong = |why| Told::new(Kind::Internal, why);
     if line.last() != Some(&b'\n') {
         return Err(wrong("an order is too long, or not whole"));
     }
-    let order = serde_json::from_slice(line).map_err(|_| wrong("an order is not known"))?;
-    let right = match &order {
-        Order::Volume { music, voice } => [music, voice].iter().all(|v| (0.0..=1.0).contains(*v)),
-        Order::Delay { ms } => DELAYS.contains(ms),
-        _ => true,
-    };
-    right
+    let order: O = serde_json::from_slice(line).map_err(|_| wrong("an order is not known"))?;
+    order
+        .is_right()
         .then_some(order)
         .ok_or(wrong("an order is out of range"))
 }
@@ -241,6 +297,7 @@ mod tests {
             "{\"do\":\"seek\",\"ms\":1200}\n",
             "{\"do\":\"volume\",\"music\":0.5,\"voice\":1}\n",
             "{\"do\":\"delay\",\"ms\":-20}\n",
+            "{\"do\":\"share\",\"on\":false}\n",
             "{\"do\":\"alive\"}\n",
         ));
         for order in [
@@ -252,6 +309,7 @@ mod tests {
                 voice: 1.0,
             },
             Order::Delay { ms: -20 },
+            Order::Share { on: false },
             Order::Alive,
             // The input was closed.
             Order::Stop,

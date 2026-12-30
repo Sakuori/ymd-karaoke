@@ -1,7 +1,8 @@
 //! Who sings: a microphone, or a file that pretends to be one.
 //!
 //! The thread of the device only copies the samples, and what they are is found out in the
-//! thread that asks. They are never written nor sent anywhere: what leaves is a note and a level.
+//! thread that asks. They are never written anywhere. What leaves is a note and a level, and only
+//! in `sing`, if it was asked, also the voice: `share` has that.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,7 +12,7 @@ use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::args;
+use crate::args::{self, Which};
 use crate::clock::{Clock, Moment, PATIENCE};
 use crate::devices::{Side, find};
 use crate::events::Why;
@@ -43,6 +44,14 @@ pub struct Microphone {
     sound: Vec<[f32; 1]>,
 }
 
+/// What is heard.
+pub enum Heard<'a> {
+    /// The samples, as the microphone gives them, and when the last one was caught.
+    Sound(&'a [[f32; 1]], Moment),
+    /// What they are at a moment.
+    Reading(Reading, &'a Bands, Moment),
+}
+
 enum Ear {
     Device {
         pieces: Consumer<Piece>,
@@ -60,10 +69,10 @@ enum Ear {
 
 impl Microphone {
     pub fn open(microphone: &args::Microphone) -> Result<Self, Why> {
-        let (ear, rate) = match microphone {
-            args::Microphone::Default => device(None)?,
-            args::Microphone::Id(id) => device(Some(id))?,
-            args::Microphone::File(path) => {
+        let (ear, rate) = match microphone.which() {
+            Which::Default => device(None)?,
+            Which::Id(id) => device(Some(id))?,
+            Which::File(path) => {
                 let read = Pcm::open(path).and_then(|mut pcm| {
                     let count = usize::try_from(pcm.frames()).unwrap_or(usize::MAX);
                     pcm.read(count)
@@ -83,6 +92,11 @@ impl Microphone {
         })
     }
 
+    /// Samples in a second.
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
     /// What was sung since the last time, and when. A file is heard at the place of the song that
     /// sounds.
     pub fn listen(
@@ -90,9 +104,20 @@ impl Microphone {
         clock: &Clock,
         mut heard: impl FnMut(Reading, &Bands, Moment),
     ) -> Result<(), Why> {
-        self.samples(clock, |live, sound, end| {
+        self.hear(clock, |what| {
+            if let Heard::Reading(reading, bands, at) = what {
+                heard(reading, bands, at);
+            }
+        })
+    }
+
+    /// The same, with the sound itself before what it is.
+    pub fn hear(&mut self, clock: &Clock, mut heard: impl FnMut(Heard<'_>)) -> Result<(), Why> {
+        self.samples(clock, |live, samples, caught, sound, end| {
+            heard(Heard::Sound(samples, caught));
             live.push(sound, |reading, bands, ago| {
-                heard(reading, bands, end.before(length(ago, pitch::RATE)));
+                let at = end.before(length(ago, pitch::RATE));
+                heard(Heard::Reading(reading, bands, at));
             });
         })
     }
@@ -103,13 +128,14 @@ impl Microphone {
         clock: &Clock,
         mut heard: impl FnMut(&[[f32; 1]], Moment),
     ) -> Result<(), Why> {
-        self.samples(clock, |_, sound, end| heard(sound, end))
+        self.samples(clock, |_, _, _, sound, end| heard(sound, end))
     }
 
+    /// Gives the next samples and when the last one was, as they came and at the rate of the notes.
     fn samples(
         &mut self,
         clock: &Clock,
-        mut take: impl FnMut(&mut Live, &[[f32; 1]], Moment),
+        mut take: impl FnMut(&mut Live, &[[f32; 1]], Moment, &[[f32; 1]], Moment),
     ) -> Result<(), Why> {
         let Self {
             ear,
@@ -122,7 +148,8 @@ impl Microphone {
             sound.clear();
             resampler.push(samples, sound);
             // Some of them wait for the next ones.
-            take(live, sound, end.before(length(resampler.behind(), *rate)));
+            let last = end.before(length(resampler.behind(), *rate));
+            take(live, samples, end, sound, last);
         };
         match ear {
             Ear::Device {
