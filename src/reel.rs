@@ -22,10 +22,6 @@ impl<const C: usize> Reel<C> {
         self.sound.extend(sound);
     }
 
-    pub fn last(&self) -> [f32; C] {
-        self.sound.last().copied().unwrap_or([0.0; C])
-    }
-
     /// Leaves out what is before a place.
     pub fn forget(&mut self, before: i64) {
         let count = usize::try_from(before - self.from).unwrap_or(0);
@@ -69,6 +65,6 @@ mod tests {
         assert_eq!(reel.sum(300, &[1.0]), [0.0]);
         assert_eq!(reel.sum(0, &[1.0]), [0.0]);
         reel.forget(1000);
-        assert_eq!((reel.end(), reel.last()), (200, [0.0]));
+        assert_eq!((reel.end(), reel.sum(199, &[1.0])), (200, [0.0]));
     }
 }

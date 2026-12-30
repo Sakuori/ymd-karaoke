@@ -23,6 +23,8 @@ pub struct Voice {
     unpacker: Unpacker,
     limiter: Limiter,
     sound: Reel<1>,
+    /// The last sample of it, before it was made less loud.
+    last: f32,
     /// The number of the last step that was used.
     used: u64,
     /// Packets that were made up since the last good one.
@@ -35,6 +37,7 @@ impl Voice {
             unpacker: Unpacker::new()?,
             limiter: Limiter::default(),
             sound: Reel::new(0),
+            last: 0.0,
             used: 0,
             lost: MADE_UP,
         })
@@ -44,6 +47,7 @@ impl Voice {
     pub fn jump(&mut self, place: i64) -> Result<(), Told> {
         self.unpacker = Unpacker::new()?;
         self.sound = Reel::new(place - WARM);
+        self.last = 0.0;
         self.used = 0;
         self.lost = MADE_UP;
         Ok(())
@@ -114,18 +118,27 @@ impl Voice {
 
     /// What was cut joins what was before, so that it doesn't click.
     fn add(&mut self, sound: &[f32], cut: bool) {
-        let [last] = self.sound.last();
-        let limiter = &mut self.limiter;
-        let sound: Vec<f32> = sound.iter().map(|sample| limiter.limit(*sample)).collect();
         let step = match sound.first() {
-            Some(first) if cut => last - first,
+            Some(first) if cut => self.last - sane(*first),
             _ => 0.0,
         };
-        let joined = sound.iter().enumerate().map(|(i, sample)| {
+        let (last, limiter) = (&mut self.last, &mut self.limiter);
+        self.sound.add(sound.iter().enumerate().map(|(i, sample)| {
             let left = JOIN.saturating_sub(i) as f32 / JOIN as f32;
-            [sample + step * left]
-        });
-        self.sound.add(joined);
+            *last = sane(sane(*sample) + step * left);
+            // After it is joined: two sounds together can be louder than both.
+            [limiter.limit(*last)]
+        }));
+    }
+}
+
+/// The decoder never gives anything else, but if it did it would stay in the power of the limiter,
+/// and nobody would hear anything more.
+fn sane(sample: f32) -> f32 {
+    if sample.is_finite() {
+        sample.clamp(-1.0, 1.0)
+    } else {
+        0.0
     }
 }
 
@@ -147,13 +160,7 @@ const TOGETHER: f32 = 0.03 * RATE as f32;
 
 impl Limiter {
     fn limit(&mut self, sample: f32) -> f32 {
-        // The decoder never gives anything else, but if it did it would stay in the power, and
-        // nobody would hear anything more.
-        let sample = if sample.is_finite() {
-            sample.clamp(-1.0, 1.0)
-        } else {
-            0.0
-        };
+        let sample = sane(sample);
         self.peak = sample.abs().max(self.peak * (1.0 - 1.0 / REMEMBERS));
         self.power += (sample * sample - self.power) / TOGETHER;
         let peak = PEAK / self.peak.max(PEAK);
@@ -292,6 +299,8 @@ mod tests {
                 let [sample] = voice.sound.sum(place, &[1.0]);
                 assert!(sane(sample), "{strange} at {place}: {sample}");
             }
+            // And once they are joined the second one is heard.
+            assert!(voice.sound.sum(481, &[1.0]) > [0.05], "{strange}");
         }
     }
 
@@ -325,14 +334,22 @@ mod tests {
         let square = |i: usize| if i % 100 < 50 { 1.0 } else { -1.0 };
         let noise = |i: usize| ((i * 7919) % 2001) as f32 / 1000.0 - 1.0;
         for (name, lines) in [("square", sung(square, 20)), ("noise", sung(noise, 20))] {
-            let sound = play(&arrive(&lines, |_| false), 2000);
-            let peak = sound
-                .iter()
-                .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
-            assert!(peak <= PEAK * 1.01, "{name}: {peak}");
-            // The first moment is over before anybody hears that it is loud.
-            let loud = loud(&sound, 100, 2000);
-            assert!(loud < LOUD * 1.1, "{name}: {loud}");
+            // Each one can start before the end of the last one, and then they are joined.
+            for each in [100, 99, 90, 85, 75, 71, 50] {
+                let mut lines = lines.clone();
+                for (i, (ms, _)) in (0..).zip(&mut lines) {
+                    *ms = i * each;
+                }
+                let end = 20 * each;
+                let sound = play(&arrive(&lines, |_| false), end);
+                let peak = sound
+                    .iter()
+                    .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+                assert!(peak <= PEAK * 1.0001, "{name} {each}: {peak}");
+                // The first moment is over before anybody hears that it is loud.
+                let loud = loud(&sound, 100, end as usize);
+                assert!(loud < LOUD * 1.1, "{name} {each}: {loud}");
+            }
         }
     }
 }
