@@ -2,8 +2,8 @@
 //! there, and when they stop coming the microphone has to close.
 //!
 //! The lines are read by a thread of their own. Another one watches: if the program itself gets
-//! stuck with the microphone open, say in a driver or because nobody reads what it says, it ends
-//! it.
+//! stuck, say in a driver or because nobody reads what it says, it ends it. With the microphone
+//! open it does so at once, and without it when ymd is gone, which could not end it any more.
 
 use std::io::{BufRead, Read};
 use std::sync::Arc;
@@ -148,14 +148,21 @@ impl Life {
         Duration::from_millis(self.now().saturating_sub(moment.load(Ordering::Relaxed)))
     }
 
-    /// The microphone is open and it should not, or nobody is in charge of it.
+    /// The microphone is open and it should not, or nobody is in charge of it. Without it, the
+    /// program is stuck and nobody is left to end it.
     fn is_wrong(&self) -> bool {
         let late = SILENCE + GRACE / 2;
-        self.listening.load(Ordering::Relaxed)
-            && (self.closed.load(Ordering::Relaxed)
+        let is_closed = self.closed.load(Ordering::Relaxed);
+        let is_stuck = self.since(&self.turn) >= STUCK;
+        if self.listening.load(Ordering::Relaxed) {
+            is_closed
+                || is_stuck
                 || self.since(&self.last) >= late
                 || self.since(&self.pause) >= late
-                || self.since(&self.turn) >= STUCK)
+        } else {
+            // With too many orders waiting, the end of the input is not seen.
+            is_stuck && (is_closed || self.since(&self.last) >= ABSENCE)
+        }
     }
 }
 
@@ -270,8 +277,8 @@ fn parse<O: Asked>(line: &[u8]) -> Result<O, Told> {
         .ok_or(wrong("an order is out of range"))
 }
 
-/// Ends the program if the microphone is open and it should not. It looks twice, so a computer
-/// that wakes up has time to close it well.
+/// Ends the program if it is as it should not be. It looks twice, so a computer that wakes up has
+/// time to close the microphone well.
 fn watch(life: &Life) {
     let mut wrong = false;
     loop {
@@ -341,19 +348,29 @@ mod tests {
         }
     }
 
+    /// Ten minutes in.
+    fn later() -> Life {
+        let start = Instant::now().checked_sub(Duration::from_secs(600));
+        Life {
+            start: start.unwrap(),
+            ..Life::new()
+        }
+    }
+
+    /// So many seconds before that.
+    fn ago(seconds: u64) -> u64 {
+        600_000 - seconds * 1000
+    }
+
     #[test]
     fn a_microphone_is_never_left_open() {
-        // Ten minutes in, with all in order.
-        let at = |seconds: u64| AtomicU64::new(600_000 - seconds * 1000);
+        let at = |seconds| AtomicU64::new(ago(seconds));
         let life = |last, turn, pause: Option<u64>| Life {
-            start: Instant::now()
-                .checked_sub(Duration::from_secs(600))
-                .unwrap(),
             last: at(last),
             turn: at(turn),
             pause: pause.map_or(AtomicU64::new(NEVER), at),
             listening: AtomicBool::new(true),
-            closed: AtomicBool::new(false),
+            ..later()
         };
         assert!(!life(0, 0, None).is_wrong());
         // It was just asked to pause, or it waits for a device to open.
@@ -366,9 +383,49 @@ mod tests {
         let mut gone = life(0, 0, None);
         gone.closed = AtomicBool::new(true);
         assert!(gone.is_wrong());
-        // With the microphone closed there is nothing to watch.
+        // With the microphone closed it can end by itself.
         gone.listening = AtomicBool::new(false);
         assert!(!gone.is_wrong());
+    }
+
+    #[test]
+    fn what_is_stuck_ends_when_ymd_is_gone() {
+        let life = |last, turn, closed| {
+            let life = later();
+            life.last.store(ago(last), Ordering::Relaxed);
+            life.turn.store(ago(turn), Ordering::Relaxed);
+            life.closed.store(closed, Ordering::Relaxed);
+            life
+        };
+        assert!(life(11, 11, true).is_wrong());
+        // The end of the input is behind orders that nobody looks at.
+        assert!(life(31, 31, false).is_wrong());
+        // It is closing, ymd is there and can end it, or it is only that nobody asks for a song.
+        assert!(!life(3, 3, true).is_wrong());
+        assert!(!life(1, 60, false).is_wrong());
+        assert!(!life(31, 0, false).is_wrong());
+    }
+
+    #[test]
+    fn the_first_pause_is_the_one_that_counts() {
+        let pauses = "{\"do\":\"pause\"}\n".repeat(3);
+        let read = |life: &Life| {
+            let (sender, lines) = mpsc::sync_channel::<Result<Order, Told>>(8);
+            super::read(Cursor::new(pauses.clone()), &sender, life);
+            assert_eq!(lines.try_iter().count(), 3);
+            life.pause.load(Ordering::Relaxed)
+        };
+        let life = later();
+        assert!(read(&life) >= ago(0));
+        // It already waits for the one of three seconds ago.
+        let life = later();
+        life.pause.store(ago(3), Ordering::Relaxed);
+        assert_eq!(read(&life), ago(3));
+        life.closed.store(false, Ordering::Relaxed);
+        life.last.store(ago(0), Ordering::Relaxed);
+        life.turn.store(ago(0), Ordering::Relaxed);
+        life.listening.store(true, Ordering::Relaxed);
+        assert!(life.is_wrong());
     }
 
     #[test]

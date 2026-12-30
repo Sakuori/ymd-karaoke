@@ -115,7 +115,7 @@ Una orden que no se entiende termina el programa con `internal`: es un fallo de 
 
 **El latido.** Mientras suena, ymd manda alguna orden al menos cada segundo; si no tiene otra, `alive`. Si pasan 2 s sin ninguna, el programa cierra el micrófono y se pausa solo. Si pasan 30 s, en pausa o no, termina con `silence`. Si se cierra `stdin`, termina en el momento. Quien manda `alive` debe saber que la pantalla de cantar sigue a la vista: un latido automático que sobreviva a la ventana dejaría el micrófono abierto.
 
-**Si el programa se traba** con el micrófono abierto, por ejemplo en el controlador de un dispositivo o porque ymd no lee lo que dice, se cierra de golpe: a los 3 s de un `pause` que no pudo cumplir, o a los 10 s de estar trabado. Eso cierra el micrófono, y ymd lo ve como una caída: no hay `done` ni `error`.
+**Si el programa se traba** con el micrófono abierto, por ejemplo en el controlador de un dispositivo o porque ymd no lee lo que dice, se cierra de golpe: a los 3 s de un `pause` que no pudo cumplir, o a los 10 s de estar trabado. Eso cierra el micrófono, y ymd lo ve como una caída: no hay `done` ni `error`. Sin el micrófono abierto, ymd puede terminarlo cuando quiera, y se cierra de golpe solo si ymd ya no está: a los 10 s de estar trabado si cerró `stdin`, o a los 30 s sin órdenes.
 
 ### Lo que dice
 
