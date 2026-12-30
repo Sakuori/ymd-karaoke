@@ -137,7 +137,7 @@ Las `voice` y `position` que llegan antes de un `playing` o `paused` son del lug
 
 **`level`** va en decibelios: 0 es -60 dB o menos y 1 es lo más fuerte que cabe, así que 0.3 son 18 dB. El programa ya quitó lo que sale de los parlantes y entra al micrófono, porque sabe qué está sonando. Con quien calla, `level` queda en 0 aunque la música se cuele. Tarda medio segundo en aprenderlo al empezar la canción.
 
-**Desde qué volumen cuenta una voz** lo decide ymd al contar los puntos: hasta 18 dB por debajo del percentil 90 de quien canta. Ese percentil se calcula con el `level` de cada `voice` que trae `note`. Mientras no hay voz arranca en 0.67 (-20 dB), con el peso de 2 s de canto, y así una voz más baja o más alta lo corrige en pocos segundos. Si antes se usó `listen`, es mejor arrancar con el percentil que se vio ahí.
+**Desde qué volumen cuenta una voz** lo decide ymd al contar los puntos: hasta 18 dB por debajo del percentil 90 de quien canta. Ese percentil se calcula con el `level` de cada `voice` que trae `note`. Mientras no hay voz arranca en 0.67 (-20 dB), con el peso de 2 s de canto, y así una voz más alta lo corrige en pocos segundos. **Durante la canción nunca baja de donde arrancó:** si nadie canta, lo que se oye son los parlantes, que llegan a 0.33. Para una voz más baja hace falta `listen`, donde no suena música: con 2 s de voz ahí, se arranca con el percentil que se vio.
 
 `why` dice por qué se pausó:
 
