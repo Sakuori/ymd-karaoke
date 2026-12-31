@@ -18,6 +18,12 @@ impl<const C: usize> Reel<C> {
         self.from + self.sound.len() as i64
     }
 
+    /// How many samples it keeps.
+    #[cfg(test)]
+    pub fn kept(&self) -> usize {
+        self.sound.len()
+    }
+
     pub fn add(&mut self, sound: impl IntoIterator<Item = [f32; C]>) {
         self.sound.extend(sound);
     }
@@ -28,6 +34,19 @@ impl<const C: usize> Reel<C> {
         let count = count.min(self.sound.len());
         self.sound.drain(..count);
         self.from += count as i64;
+    }
+
+    /// The samples from a place on. What is missing is silence, also after the end.
+    pub fn from(&self, from: i64) -> impl Iterator<Item = [f32; C]> {
+        let missing = usize::try_from(self.from - from).unwrap_or(0);
+        let start = usize::try_from(from - self.from).unwrap_or(0);
+        let sound = self.sound.get(start..).unwrap_or_default();
+        let silence = std::iter::repeat([0.0; C]);
+        silence
+            .clone()
+            .take(missing)
+            .chain(sound.iter().copied())
+            .chain(silence)
     }
 
     /// Adds up the samples from a place on, each one as much as it counts. What is missing is
@@ -59,6 +78,10 @@ mod tests {
         reel.forget(150);
         reel.forget(20);
         assert_eq!(reel.sum(150, &[0.0, 1.0]), [151.0]);
+        let sound = |from| reel.from(from).take(4).collect::<Vec<_>>().concat();
+        assert_eq!(sound(148), [0.0, 0.0, 150.0, 151.0]);
+        assert_eq!(sound(198), [198.0, 199.0, 0.0, 0.0]);
+        assert_eq!((sound(0), sound(300)), (vec![0.0; 4], vec![0.0; 4]));
         // Out of it there is silence.
         assert_eq!(reel.sum(148, &[1.0, 1.0, 1.0]), [150.0]);
         assert_eq!(reel.sum(199, &[1.0, 1.0, 1.0]), [199.0]);

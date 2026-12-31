@@ -4,11 +4,13 @@
 
 use std::sync::LazyLock;
 
+use ymd_karaoke::key::Key;
 use ymd_karaoke::leak::{self, Leak, Playing, Tones};
 use ymd_karaoke::melody::{Sung, melody};
 use ymd_karaoke::pitch::{self, Live};
 use ymd_karaoke::resample::Resampler;
 use ymd_karaoke::score::{Difficulty, Heard, Moment, Score, USUAL, Verdict, Word};
+use ymd_karaoke::shift::Shifter;
 
 #[path = "../examples/try/song.rs"]
 mod song;
@@ -39,11 +41,17 @@ static MELODY: LazyLock<Vec<Moment>> = LazyLock::new(|| {
 
 /// The points of a sound in front of the microphone while «Martinillo» plays.
 fn points(sound: &[f32], difficulty: Difficulty) -> (u32, Vec<Verdict>) {
-    points_without(&mut Leak::default(), [0.0; 2], sound, difficulty)
+    points_in(Key::default(), sound, difficulty)
+}
+
+/// The same while the song plays in another key.
+fn points_in(key: Key, sound: &[f32], difficulty: Difficulty) -> (u32, Vec<Verdict>) {
+    points_without(key, &mut Leak::default(), [0.0; 2], sound, difficulty)
 }
 
 /// The same without what gets in from the speakers, which play the voice and the music that loud.
 fn points_without(
+    key: Key,
     leak: &mut Leak,
     gains: [f32; 2],
     sound: &[f32],
@@ -71,7 +79,7 @@ fn points_without(
             let reading = leak.without(reading, bands, ms, gains);
             score.hear(Heard {
                 ms,
-                note: reading.note,
+                note: reading.note.map(|note| key.undo(note)),
                 level: reading.level,
             });
         });
@@ -83,8 +91,13 @@ fn points_without(
 /// The points of a singer while the speakers play the song, with the original voice at a volume
 /// from 0 to 1. What they play arrives that loud, a little later and from the wall again.
 fn points_with_speakers(singer: &[f32], music: &[f32], guide: f32, loud: f32) -> u32 {
+    points_with([&VOICE, music], Key::default(), singer, guide, loud)
+}
+
+/// The same with both tracks as they sound in a key.
+fn points_with(tracks: [&[f32]; 2], key: Key, singer: &[f32], guide: f32, loud: f32) -> u32 {
     let gains = [guide * guide, 0.64];
-    let both = VOICE.iter().zip(music);
+    let both = tracks[0].iter().zip(tracks[1]);
     let song: Vec<f32> = both.map(|(v, m)| v * gains[0] + m * gains[1]).collect();
     let at = |i: usize, late: usize| i.checked_sub(late).map_or(0.0, |i| song[i]);
     let room = |i| (at(i, 900) + 0.4 * at(i, 2700)) * loud;
@@ -95,7 +108,7 @@ fn points_with_speakers(singer: &[f32], music: &[f32], guide: f32, loud: f32) ->
         .collect();
 
     let (mut leak, mut tones) = (Leak::default(), Tones::default());
-    let [voice, music] = [&VOICE, music].map(|sound| slow(sound).into_flattened());
+    let [voice, music] = tracks.map(|sound| slow(sound).into_flattened());
     for start in (0..music.len()).step_by(leak::STEP) {
         leak.plays(Playing {
             ms: (start + leak::PIECE / 2) as i64 * 1000 / i64::from(pitch::RATE),
@@ -103,7 +116,22 @@ fn points_with_speakers(singer: &[f32], music: &[f32], guide: f32, loud: f32) ->
             music: tones.bands(&music[start..]),
         });
     }
-    points_without(&mut leak, gains, &sound, Difficulty::Normal).0
+    points_without(key, &mut leak, gains, &sound, Difficulty::Normal).0
+}
+
+/// A sound as the program plays it in another key.
+fn moved(key: Key, sound: &[f32]) -> Vec<f32> {
+    let sound: Vec<[f32; 2]> = sound.iter().map(|sample| [*sample; 2]).collect();
+    let (mut shifter, mut out) = (Shifter::new(key), Vec::new());
+    shifter.push(&sound, &mut out);
+    shifter.finish(&mut out);
+    out.into_iter().map(|[left, _]| left).collect()
+}
+
+const KEYS: [i64; 4] = [3, -3, 6, -6];
+
+fn key(semitones: i64) -> Key {
+    Key::try_from(semitones).unwrap()
 }
 
 /// The volumes of the original voice.
@@ -136,6 +164,52 @@ fn three_semitones_higher_is_another_song() {
     for difficulty in ALL {
         let (points, _) = points(&MARTINILLO.voice(3.0), difficulty);
         assert!(points <= 2500, "{difficulty:?}: {points}");
+    }
+}
+
+#[test]
+fn in_another_key_the_points_are_the_same() {
+    for difficulty in ALL {
+        let (original, verdicts) = points(&VOICE, difficulty);
+        for semitones in KEYS {
+            // Both a person who sings it so and the original voice as it is moved.
+            let singer = MARTINILLO.voice(semitones as f32);
+            for sound in [singer, moved(key(semitones), &VOICE)] {
+                let (points, moved) = points_in(key(semitones), &sound, difficulty);
+                let apart = points.abs_diff(original);
+                assert!(
+                    apart <= 100,
+                    "{semitones} {difficulty:?}: {points} {original}"
+                );
+                assert_eq!(moved, verdicts);
+            }
+        }
+    }
+}
+
+#[test]
+fn who_stays_in_the_old_key_has_no_points() {
+    for semitones in KEYS {
+        for difficulty in ALL {
+            let (points, _) = points_in(key(semitones), &VOICE, difficulty);
+            assert_eq!(points, 0, "{semitones} {difficulty:?}");
+        }
+    }
+}
+
+#[test]
+fn the_speakers_are_known_in_another_key() {
+    let nobody = vec![0.0; MUSIC.len()];
+    for semitones in KEYS {
+        let key = key(semitones);
+        let (voice, music) = (moved(key, &VOICE), moved(key, &MUSIC));
+        let singer = MARTINILLO.voice(semitones as f32);
+        for guide in [0.0, 1.0] {
+            let points = points_with([&voice, &music], key, &singer, guide, 0.3);
+            assert!(points >= 9500, "{semitones}, {guide}: {points}");
+            let points = points_with([&voice, &music], key, &nobody, guide, 0.3);
+            assert!(points <= 500, "{semitones}, {guide}: {points}");
+        }
     }
 }
 

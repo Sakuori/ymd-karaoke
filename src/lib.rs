@@ -4,7 +4,9 @@
 //!   `melody` find what the voice sings, `notes` what is drawn, and `beat` what the body follows.
 //! - `sing` plays it and listens: `player` gets the sound ready, `output` and `microphone` are the
 //!   devices or those that pretend, `clock` tells which moment of the song is heard, `leak` tells
-//!   a voice from the speakers, and `orders` what ymd asks.
+//!   a voice from the speakers, and `orders` what ymd asks. In another key, `key` is how far it
+//!   is, `shift` moves the sound with the `blows` in their place, and `limit` keeps it from being
+//!   too loud.
 //! - `share` leaves what `sing` hears for others, if it is asked: `gate` lets through only the
 //!   voice, and `packets` is how it travels. The program doesn't send it: it says it.
 //! - `hear` plays the song with the voice of somebody else: `arrivals` puts in order what comes,
@@ -16,6 +18,7 @@
 pub mod args;
 pub mod arrivals;
 pub mod beat;
+pub mod blows;
 pub mod characters;
 pub mod clock;
 pub mod delay;
@@ -25,7 +28,9 @@ pub mod fft;
 pub mod follow;
 pub mod gate;
 pub mod hear;
+pub mod key;
 pub mod leak;
+pub mod limit;
 pub mod listen;
 pub mod melody;
 pub mod microphone;
@@ -42,6 +47,7 @@ pub mod reel;
 pub mod resample;
 pub mod score;
 pub mod share;
+pub mod shift;
 pub mod sing;
 pub mod song;
 pub mod sounding;
