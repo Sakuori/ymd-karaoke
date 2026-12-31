@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "",
+  "author": "",
+  "license": "CC-BY-4.0",
+  "face": {
+    "ink": "#2a1840",
+    "white": "#fffaf0",
+    "iris": "#6b3fb0",
+    "brow": "#3b2358",
+    "lips": "#5a1f3f",
+    "tongue": "#ee7f7a",
+    "eye": [19, 27]
+  }
+}
