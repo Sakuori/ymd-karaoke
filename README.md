@@ -2,7 +2,7 @@
 
 <h1>ymd-karaoke</h1>
 
-<p><strong>Plays a karaoke song and listens to who sings it, on your own computer.</strong><br>Offline. Your voice is never stored nor sent: only a note and a level leave the program.</p>
+<p><strong>Plays a karaoke song and listens to who sings it, on your own computer.</strong><br>Offline. Your voice is never stored: only a note and a level leave the program, unless you ask to share it.</p>
 
 [![Release](https://img.shields.io/github/v/release/Sakuori/ymd-karaoke?display_name=tag&sort=semver)](https://github.com/Sakuori/ymd-karaoke/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -16,12 +16,14 @@
 
 </div>
 
-`ymd-karaoke` is the program behind the Karaoke add-on of [ymd](https://github.com/Sakuori/ymd). It turns the separated voice and instrumental of a song into something to sing with, plays it, and says which note you sing about 30 times per second. The lyrics, the points and all that is seen belong to ymd.
+`ymd-karaoke` is the program behind the Karaoke add-on of [ymd](https://github.com/Sakuori/ymd). It turns the separated voice and instrumental of a song into something to sing with, plays it, and says which note you sing about 30 times per second. It can also give your voice to ymd for your friends to hear it, and play theirs in its place of the song. The lyrics, the points and all that is seen belong to ymd.
 
 ## Highlights
 
 - **Private by design.** The microphone is open only while the song plays. It closes with the pause, the end or the stop, and by itself within 3 seconds if ymd stops answering. No sound is ever written to disk.
 - **Offline.** It has no network code, and CI sings a song on Linux with the network cut off.
+- **Your voice is only shared if ymd asks for it** with `--share`, and stops at once when you say so. What leaves is a line of text for ymd, which is the one that takes it to others.
+- **A voice from another computer falls on its place.** It follows a network that trembles and two clocks that don't count the same, and never lets a stranger make a loud noise.
 - **It tells you from the speakers.** It knows what is playing, so the music that gets into the microphone is not taken for your voice.
 - **One clock.** What sounds and what is heard are placed on the same line, and a test finds the delay of your devices.
 - **It can be tested with no sound hardware.** An output that doesn't sound and a file in the place of the microphone behave as the real ones.
@@ -63,7 +65,7 @@ ymd-karaoke sing --protocol 1 --song song
 {"type":"paused","ms":4210,"why":"asked"}
 ```
 
-There are three more words for the sound: `listen` to try a microphone, `delay` to find out how late a voice comes, and `devices`. And two for the characters that people draw to sing with: `template` leaves a sheet to paint on, and `character` checks a painted one and writes it again from its pixels. [PROTOCOL.md](PROTOCOL.md) (in Spanish) describes every argument, order, message and error.
+There are four more words for the sound: `hear` to play the song with the voice of who sings it in another computer, `listen` to try a microphone, `delay` to find out how late a voice comes, and `devices`. And two for the characters that people draw to sing with: `template` leaves a sheet to paint on, and `character` checks a painted one and writes it again from its pixels. [PROTOCOL.md](PROTOCOL.md) (in Spanish) describes every argument, order, message and error.
 
 ## Download
 
@@ -92,7 +94,7 @@ cargo build --release
 | [rtrb](https://github.com/mgeier/rtrb)                | Hands the sound over without making a device wait | MIT or Apache-2.0 |
 | [serde](https://serde.rs/), `serde_json`              | The messages                                     | MIT or Apache-2.0 |
 
-The pitch, the beat, the resampler and the points are in [`src`](src), with no more libraries.
+The pitch, the beat, the resampler, what follows a voice from afar and the points are in [`src`](src), with no more libraries.
 
 ## License
 

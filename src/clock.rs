@@ -4,6 +4,7 @@
 //! The one that listens says when each sample was caught. Both use the same clock, so a voice
 //! falls on its place of the song even if both devices are late.
 
+use std::collections::VecDeque;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -46,10 +47,29 @@ const WEIGHT: i64 = 16;
 /// A device that has done nothing for this long never will.
 pub const PATIENCE: Duration = Duration::from_secs(5);
 
+/// The cuts of the sound that are remembered. What was heard before one is asked for a little
+/// after it, and a busy computer has some in a row.
+const CUTS: usize = 8;
+
+/// A part of the song that sounded without a cut.
+struct Stretch {
+    /// The moment when the song would have started.
+    start: i64,
+    /// Since when that is true.
+    since: Moment,
+}
+
+impl Stretch {
+    /// The place where it starts to sound.
+    fn first(&self) -> i64 {
+        self.since.0 - self.start
+    }
+}
+
 #[derive(Default)]
 pub struct Clock {
-    /// The moment when the song would have started, and since when that is true.
-    start: Option<(i64, Moment)>,
+    /// The last one is what sounds now.
+    stretches: VecDeque<Stretch>,
     /// The last moment that the device told.
     last: Option<Moment>,
 }
@@ -63,18 +83,40 @@ impl Clock {
     pub fn anchor(&mut self, anchor: Anchor) {
         self.last = Some(anchor.at);
         let start = anchor.at.0 - anchor.place;
-        self.start = Some(match self.start {
-            Some((old, since)) if (start - old).abs() < JUMP => {
-                (old + (start - old) / WEIGHT, since)
+        match self.stretches.back_mut() {
+            Some(now) if (start - now.start).abs() < JUMP => {
+                now.start += (start - now.start) / WEIGHT;
             }
-            _ => (start, anchor.at),
-        });
+            _ => {
+                if self.stretches.len() > CUTS {
+                    self.stretches.pop_front();
+                }
+                let since = anchor.at;
+                self.stretches.push_back(Stretch { start, since });
+            }
+        }
     }
 
     /// The place of the song that was heard at that moment, if it sounded.
     pub fn place(&self, at: Moment) -> Option<i64> {
-        let (start, since) = self.start?;
-        (at >= since).then_some(at.0 - start)
+        let mut next = i64::MAX;
+        for stretch in self.stretches.iter().rev() {
+            let place = at.0 - stretch.start;
+            if at >= stretch.since {
+                // Between two of them there was a cut.
+                return (place < next).then_some(place);
+            }
+            next = stretch.first();
+        }
+        None
+    }
+
+    /// When a place of the song is heard, or was, if it sounds.
+    pub fn moment(&self, place: i64) -> Option<Moment> {
+        let mut stretches = self.stretches.iter().rev();
+        let there = stretches.find(|stretch| place >= stretch.first());
+        let there = there.or_else(|| self.stretches.front())?;
+        Some(Moment(there.start.saturating_add(place)))
     }
 }
 
@@ -92,6 +134,7 @@ mod tests {
     fn knows_the_place_of_each_moment() {
         let mut clock = Clock::default();
         assert_eq!(clock.place(at(0)), None);
+        assert_eq!(clock.moment(0), None);
         clock.anchor(Anchor {
             place: 5000 * MS,
             at: at(100),
@@ -100,6 +143,7 @@ mod tests {
         assert_eq!(clock.place(at(350)), Some(5250 * MS));
         // Nothing sounded yet.
         assert_eq!(clock.place(at(99)), None);
+        assert_eq!(clock.moment(5250 * MS), Some(at(350)));
     }
 
     #[test]
@@ -142,5 +186,46 @@ mod tests {
         assert_eq!(anchor(0, 0), Some(10 * MS));
         // The sound was cut for half a second.
         assert_eq!(anchor(10, 510), Some(20 * MS));
+    }
+
+    #[test]
+    fn remembers_what_was_heard_before_a_cut() {
+        let mut clock = Clock::default();
+        let mut anchor = |place: i64, ms: i64| {
+            clock.anchor(Anchor {
+                place: place * MS,
+                at: at(ms),
+            });
+        };
+        // Cut at 1000 for 200 ms, and at 1100 for 50 ms.
+        anchor(0, 0);
+        anchor(1000, 1200);
+        anchor(1100, 1350);
+        for (ms, place) in [
+            (-1, None),
+            (0, Some(0)),
+            (999, Some(999)),
+            (1000, None),
+            (1199, None),
+            (1200, Some(1000)),
+            (1299, Some(1099)),
+            (1300, None),
+            (1350, Some(1100)),
+            (9000, Some(8750)),
+        ] {
+            assert_eq!(clock.place(at(ms)), place.map(|ms| ms * MS), "{ms}");
+            if let Some(place) = place {
+                assert_eq!(clock.moment(place * MS), Some(at(ms)), "{place}");
+            }
+        }
+        // However many there are, it doesn't grow.
+        for i in 0..1000 {
+            clock.anchor(Anchor {
+                place: i * MS,
+                at: at(10_000 + i * 100),
+            });
+        }
+        assert_eq!(clock.stretches.len(), CUTS + 1);
+        assert_eq!(clock.place(at(109_900)), Some(999 * MS));
     }
 }

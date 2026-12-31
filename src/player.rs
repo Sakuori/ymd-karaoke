@@ -25,7 +25,7 @@ const AHEAD: u32 = 2;
 /// How long the sound takes to come and to go, so it doesn't click.
 const FADE: f32 = 0.01;
 /// Both sides of the voice, and both of the music.
-type Both = [f32; 4];
+pub type Both = [f32; 4];
 
 struct Piece {
     /// The first frame, counted from the start of the song.
@@ -71,34 +71,89 @@ impl Desk {
     }
 }
 
+/// Where a thread leaves the sound that it got ready.
+pub struct Pieces {
+    sender: Producer<Piece>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Pieces {
+    /// Leaves some frames and the place of the first one, once there is room for them. It is false
+    /// when nobody wants them any more.
+    pub fn leave(&mut self, mut place: u64, frames: &[Both]) -> bool {
+        for frames in frames.chunks(PIECE) {
+            let mut piece = Piece {
+                start: place,
+                frames: [[0.0; 4]; PIECE],
+                len: frames.len(),
+            };
+            for (slot, frame) in piece.frames.iter_mut().zip(frames) {
+                *slot = *frame;
+            }
+            place += frames.len() as u64;
+            while let Err(PushError::Full(back)) = self.sender.push(piece) {
+                if self.closed() {
+                    return false;
+                }
+                piece = back;
+                thread::park_timeout(Duration::from_millis(50));
+            }
+        }
+        true
+    }
+
+    /// Whether so many frames fit now.
+    pub fn have_room(&self, frames: usize) -> bool {
+        self.sender.slots() >= frames.div_ceil(PIECE)
+    }
+
+    pub fn closed(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+}
+
 /// The thread that decodes. It ends when this is gone.
 pub struct Player {
     thread: Option<JoinHandle<Result<(), Told>>>,
     stop: Arc<AtomicBool>,
     /// When each place of the song is heard.
     pub anchors: Consumer<Anchor>,
-    /// What tones it plays, some time before they are heard.
-    pub playing: Receiver<Playing>,
 }
 
 impl Player {
-    /// Plays from a place, in milliseconds, for a device of so many frames in a second.
+    /// Plays from a place, in milliseconds, for a device of so many frames in a second. It also
+    /// says what tones it plays, some time before they are heard.
     pub fn start(
         song: &Arc<Song>,
         from: i64,
         rate: u32,
         desk: &Arc<Desk>,
-    ) -> Result<(Self, Mixer), Told> {
-        let ahead = (rate / AHEAD) as usize / PIECE + 1;
-        let (sender, pieces) = RingBuffer::new(ahead);
-        let (anchors, heard) = RingBuffer::new(64);
+    ) -> Result<(Self, Mixer, Receiver<Playing>), Told> {
         let (tell, playing) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let (song, stopped) = (Arc::clone(song), Arc::clone(&stop));
+        let song = Arc::clone(song);
         let from = u64::try_from(from).unwrap_or(0);
+        let work = move |pieces| play(&song, from, rate, pieces, &tell);
+        let (player, mixer) = Self::run((rate / AHEAD) as usize, rate, desk, work)?;
+        Ok((player, mixer, playing))
+    }
+
+    /// Runs what leaves the pieces in a thread of its own, with room for so many frames.
+    pub fn run(
+        ahead: usize,
+        rate: u32,
+        desk: &Arc<Desk>,
+        work: impl FnOnce(Pieces) -> Result<(), Told> + Send + 'static,
+    ) -> Result<(Self, Mixer), Told> {
+        let (sender, pieces) = RingBuffer::new(ahead / PIECE + 1);
+        let (anchors, heard) = RingBuffer::new(64);
+        let stop = Arc::new(AtomicBool::new(false));
+        let ready = Pieces {
+            sender,
+            stop: Arc::clone(&stop),
+        };
         let thread = thread::Builder::new()
             .name("player".into())
-            .spawn(move || play(&song, from, rate, sender, &tell, &stopped))
+            .spawn(move || work(ready))
             .map_err(|e| Told::file(Kind::Memory, &e))?;
         let mixer = Mixer {
             pieces,
@@ -113,7 +168,6 @@ impl Player {
             thread: Some(thread),
             stop,
             anchors: heard,
-            playing,
         };
         Ok((player, mixer))
     }
@@ -144,9 +198,8 @@ fn play(
     song: &Song,
     from: u64,
     rate: u32,
-    mut pieces: Producer<Piece>,
+    mut pieces: Pieces,
     tell: &Sender<Playing>,
-    stop: &AtomicBool,
 ) -> Result<(), Told> {
     let start = from * u64::from(tracks::RATE) / 1000;
     let mut left = usize::try_from(song.instrumental.frames().saturating_sub(start)).unwrap_or(0);
@@ -175,27 +228,10 @@ fn play(
         } else {
             ready.len() - ready.len() % PIECE
         };
-        for frames in ready.drain(..whole).as_slice().chunks(PIECE) {
-            let mut piece = Piece {
-                start: place,
-                frames: [[0.0; 4]; PIECE],
-                len: frames.len(),
-            };
-            for (slot, frame) in piece.frames.iter_mut().zip(frames) {
-                *slot = *frame;
-            }
-            place += frames.len() as u64;
-            while let Err(PushError::Full(back)) = pieces.push(piece) {
-                if stop.load(Ordering::Relaxed) {
-                    return Ok(());
-                }
-                piece = back;
-                thread::park_timeout(Duration::from_millis(50));
-            }
-        }
-        if ended {
+        if !pieces.leave(place, ready.drain(..whole).as_slice()) || ended {
             return Ok(());
         }
+        place += whole as u64;
     }
 }
 

@@ -6,6 +6,7 @@ use serde::{Serialize, Serializer};
 
 use crate::characters::cells::Piece;
 use crate::devices::Device;
+use crate::packets::Packet;
 
 pub const PROTOCOL: u32 = 1;
 
@@ -40,6 +41,11 @@ pub enum Event<'a> {
         #[serde(serialize_with = "cent")]
         level: f32,
     },
+    /// The voice, for others to hear it.
+    Sound {
+        ms: i64,
+        opus: &'a [Packet],
+    },
     Paused {
         ms: i64,
         why: Why,
@@ -68,6 +74,8 @@ pub enum Why {
     Permission,
     Output,
     Silence,
+    /// The voice of who sings somewhere else does not come.
+    Waiting,
 }
 
 /// Why it could not finish, for whoever runs the program.
@@ -243,6 +251,11 @@ mod tests {
                 note: None,
                 level: 0.0,
             },
+            Event::Sound {
+                ms: 12_300,
+                opus: &[1, 2].map(|byte| Packet::new(&[byte; 3]).unwrap()),
+            },
+            Event::Sound { ms: 0, opus: &[] },
             Event::Paused {
                 ms: 5210,
                 why: Why::Asked,
@@ -274,6 +287,8 @@ mod tests {
                 r#"{"type":"position","ms":100}"#,
                 r#"{"type":"voice","ms":133,"note":57.12,"level":0.61}"#,
                 r#"{"type":"voice","note":null,"level":0.0}"#,
+                r#"{"type":"sound","ms":12300,"opus":["AQEB","AgIC"]}"#,
+                r#"{"type":"sound","ms":0,"opus":[]}"#,
                 r#"{"type":"paused","ms":5210,"why":"asked"}"#,
                 r#"{"type":"delay","ms":137}"#,
                 r#"{"type":"devices","protocol":1,"microphones":[{"id":"wasapi:1","name":"Mic","default":true}],"outputs":[]}"#,

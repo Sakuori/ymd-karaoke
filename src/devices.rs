@@ -52,7 +52,7 @@ pub fn told(why: Why) -> Told {
         Why::Microphone => (Kind::Microphone, "the microphone does not open, or is gone"),
         Why::Output => (Kind::Output, "the output does not open, or is gone"),
         Why::Silence => (Kind::Silence, "there were no orders for too long"),
-        Why::Asked => (Kind::Internal, "nobody asked for this"),
+        Why::Asked | Why::Waiting => (Kind::Internal, "nobody asked for this"),
     };
     Told::new(kind, detail)
 }

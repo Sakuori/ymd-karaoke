@@ -107,6 +107,12 @@ impl Song {
         })
     }
 
+    /// Only the music, for who sings somewhere else.
+    pub fn music(folder: &Path) -> Result<Track, Told> {
+        Sheet::read(folder)?;
+        Track::open(&folder.join(INSTRUMENTAL))
+    }
+
     pub fn ms(&self) -> i64 {
         ms(self.instrumental.frames())
     }

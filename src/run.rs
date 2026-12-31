@@ -10,8 +10,9 @@ use crate::characters::{character, template};
 use crate::delay::delay;
 use crate::devices::{Side, list};
 use crate::events::{Event, Failure, Kind, PROTOCOL, Speaker, Told};
+use crate::hear::hear;
 use crate::listen::listen;
-use crate::orders::Orders;
+use crate::orders::{Asked, Orders};
 use crate::prepare::prepare;
 use crate::sing::sing;
 
@@ -42,13 +43,13 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
 
 fn work(args: Vec<OsString>, speaker: &mut Speaker<io::Stdout>) -> Result<(), Failure> {
     let args = args::parse(args).map_err(|why| Told::new(Kind::Internal, why))?;
-    let orders = || Orders::new(BufReader::new(io::stdin()));
     match args {
         Args::Prepare(args) => {
             prepare(&args, speaker)?;
             speaker.say(&Event::Done { ended: None })
         }
         Args::Sing(args) => sing(&args, orders()?, speaker),
+        Args::Hear(args) => hear(&args, orders()?, speaker),
         Args::Listen(microphone) => listen(&microphone, orders()?, speaker),
         Args::Delay(args) => delay(&args, orders()?, speaker),
         Args::Devices => {
@@ -68,4 +69,8 @@ fn work(args: Vec<OsString>, speaker: &mut Speaker<io::Stdout>) -> Result<(), Fa
             speaker.say(&Event::Done { ended: None })
         }
     }
+}
+
+fn orders<O: Asked>() -> Result<Orders<O>, Told> {
+    Orders::new(BufReader::new(io::stdin()))
 }

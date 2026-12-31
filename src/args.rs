@@ -10,6 +10,7 @@ use crate::events::PROTOCOL;
 pub enum Args {
     Prepare(Prepare),
     Sing(Sing),
+    Hear(Hear),
     Listen(Microphone),
     Delay(Delay),
     Devices,
@@ -37,6 +38,21 @@ pub struct Sing {
     pub voice: f32,
     /// How late the voice comes with these devices, in milliseconds.
     pub delay: i64,
+    /// The voice is also for others, now or once it is asked. Nothing if it never is.
+    pub share: Option<bool>,
+}
+
+/// To hear somebody who sings somewhere else. It has no microphone.
+#[derive(Debug, PartialEq)]
+pub struct Hear {
+    /// The folder that `prepare` left.
+    pub song: PathBuf,
+    pub output: Output,
+    /// How loud the music and who sings are, from 0 to 1.
+    pub music: f32,
+    pub voice: f32,
+    /// How much later this copy of the song starts than that of the host, in milliseconds.
+    pub shift: i64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -54,8 +70,24 @@ pub struct Character {
     pub out: PathBuf,
 }
 
+/// The microphone that was asked for. Only `parse` makes one, and opening it needs one: a word
+/// that is not given any, as `hear`, can't open it.
+///
+/// ```compile_fail,E0423
+/// use ymd_karaoke::args::{Microphone, Which};
+/// let mine = Microphone(Which::Default);
+/// ```
 #[derive(Debug, PartialEq, Eq)]
-pub enum Microphone {
+pub struct Microphone(Which);
+
+impl Microphone {
+    pub fn which(&self) -> &Which {
+        &self.0
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Which {
     /// The one that the system uses.
     Default,
     Id(String),
@@ -73,6 +105,8 @@ pub enum Output {
 
 /// How late a voice can come.
 pub const DELAYS: RangeInclusive<i64> = -500..=1000;
+/// How far two copies of a song can be, in milliseconds.
+const SHIFTS: RangeInclusive<i64> = -60_000..=60_000;
 
 /// The values that were given.
 #[derive(Default)]
@@ -111,12 +145,21 @@ impl Given {
         Ok(volume)
     }
 
+    fn turned(&mut self, name: &str) -> Result<Option<bool>, String> {
+        match self.text(name)?.as_deref() {
+            None => Ok(None),
+            Some("0") => Ok(Some(false)),
+            Some("1") => Ok(Some(true)),
+            Some(_) => Err(format!("{name} is 0 or 1")),
+        }
+    }
+
     fn microphone(&mut self) -> Result<Microphone, String> {
         if let Some(file) = self.take("--microphone-file") {
-            return Ok(Microphone::File(file.into()));
+            return Ok(Microphone(Which::File(file.into())));
         }
         let id = self.text("--microphone")?;
-        Ok(id.map_or(Microphone::Default, Microphone::Id))
+        Ok(Microphone(id.map_or(Which::Default, Which::Id)))
     }
 
     fn output(&mut self) -> Result<Output, String> {
@@ -157,11 +200,25 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
                 music: given.volume("--music", 0.8)?,
                 voice: given.volume("--voice", 0.0)?,
                 delay: given.number("--delay", 0)?,
+                share: given.turned("--share")?,
             };
             if !DELAYS.contains(&sing.delay) {
                 return Err("--delay is out of range".into());
             }
             Args::Sing(sing)
+        }
+        Some("hear") => {
+            let hear = Hear {
+                song: given.path("--song")?,
+                output: given.output()?,
+                music: given.volume("--music", 0.8)?,
+                voice: given.volume("--voice", 1.0)?,
+                shift: given.number("--shift", 0)?,
+            };
+            if !SHIFTS.contains(&hear.shift) {
+                return Err("--shift is out of range".into());
+            }
+            Args::Hear(hear)
         }
         Some("listen") => Args::Listen(given.microphone()?),
         Some("delay") => Args::Delay(Delay {
@@ -205,36 +262,59 @@ mod tests {
             read("sing --protocol 1 --song s").unwrap(),
             Args::Sing(Sing {
                 song: "s".into(),
-                microphone: Microphone::Default,
+                microphone: Microphone(Which::Default),
                 output: Output::Default,
                 music: 0.8,
                 voice: 0.0,
                 delay: 0,
+                share: None,
             })
         );
         assert_eq!(
             read(
                 "sing --song s --microphone wasapi:{1} --output alsa:pipewire --music 1 \
-                 --voice 0.25 --delay -20 --protocol 1"
+                 --voice 0.25 --delay -20 --share 1 --protocol 1"
             )
             .unwrap(),
             Args::Sing(Sing {
                 song: "s".into(),
-                microphone: Microphone::Id("wasapi:{1}".into()),
+                microphone: Microphone(Which::Id("wasapi:{1}".into())),
                 output: Output::Id("alsa:pipewire".into()),
                 music: 1.0,
                 voice: 0.25,
                 delay: -20,
+                share: Some(true),
+            })
+        );
+        assert_eq!(
+            read("hear --protocol 1 --song s").unwrap(),
+            Args::Hear(Hear {
+                song: "s".into(),
+                output: Output::Default,
+                music: 0.8,
+                voice: 1.0,
+                shift: 0,
+            })
+        );
+        assert_eq!(
+            read("hear --protocol 1 --song s --output silent --music 0 --voice 0.5 --shift -1200")
+                .unwrap(),
+            Args::Hear(Hear {
+                song: "s".into(),
+                output: Output::Silent,
+                music: 0.0,
+                voice: 0.5,
+                shift: -1200,
             })
         );
         assert_eq!(
             read("listen --protocol 1 --microphone-file f").unwrap(),
-            Args::Listen(Microphone::File("f".into()))
+            Args::Listen(Microphone(Which::File("f".into())))
         );
         assert_eq!(
             read("delay --protocol 1 --output silent").unwrap(),
             Args::Delay(Delay {
-                microphone: Microphone::Default,
+                microphone: Microphone(Which::Default),
                 output: Output::Silent,
                 volume: 0.5,
             })
@@ -269,6 +349,7 @@ mod tests {
             ("sing --protocol 1 --song s --music 1.1", "from 0 to 1"),
             ("sing --protocol 1 --song s --voice NaN", "from 0 to 1"),
             ("sing --protocol 1 --song s --delay 1001", "out of range"),
+            ("sing --protocol 1 --song s --share yes", "0 or 1"),
             ("sing --protocol 1 --song s --private x", "unknown argument"),
             ("sing --protocol 1 --song s --song t", "unknown argument"),
             (
@@ -276,6 +357,19 @@ mod tests {
                 "--instrumental is",
             ),
             ("listen --protocol 1 --output silent", "unknown argument"),
+            ("listen --protocol 1 --share 1", "unknown argument"),
+            ("hear --protocol 1", "--song is missing"),
+            ("hear --protocol 1 --song s --shift 60001", "out of range"),
+            (
+                "hear --protocol 1 --song s --microphone m",
+                "unknown argument",
+            ),
+            (
+                "hear --protocol 1 --song s --microphone-file f",
+                "unknown argument",
+            ),
+            ("hear --protocol 1 --song s --share 1", "unknown argument"),
+            ("delay --protocol 1 --share 1", "unknown argument"),
             ("template --protocol 1", "--out is missing"),
             ("template --protocol 1 --in i --out o", "unknown argument"),
             ("character --protocol 1 --out o", "--in is missing"),

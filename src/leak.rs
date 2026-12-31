@@ -200,6 +200,8 @@ fn rooms(arrived: &[Arrived; BANDS]) -> [Option<Room>; BANDS] {
 pub struct Leak {
     playing: VecDeque<Playing>,
     arrived: [Arrived; BANDS],
+    /// Something plays, and how much of it arrives is not known yet.
+    learning: bool,
 }
 
 impl Leak {
@@ -211,6 +213,11 @@ impl Leak {
     /// The song goes on from another place.
     pub fn jump(&mut self) {
         self.playing.clear();
+    }
+
+    /// Whether the last answer knew how much of what plays arrives. Until then all is a voice.
+    pub fn knows(&self) -> bool {
+        !self.learning
     }
 
     /// What is left of a reading without the song. `gains` are those of the voice and the music.
@@ -242,8 +249,10 @@ impl Leak {
             }
         }
 
+        self.learning = false;
         for ((heard, played), arrived) in heard.iter().zip(played).zip(&mut self.arrived) {
             arrived.learn(*heard, played);
+            self.learning |= played.song > NOTHING && arrived.always.len() < FEWEST;
         }
         let (mut all, mut left) = (0.0, 0.0);
         let learned = self.arrived.iter().zip(rooms(&self.arrived));
@@ -282,7 +291,7 @@ fn least(arrived: &VecDeque<f32>, one_of: usize) -> Option<f32> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::pitch::{Live, apart};
     use std::f32::consts::TAU;
@@ -293,26 +302,26 @@ mod tests {
     }
 
     /// Ten seconds of a band: a note each half a second, and each one goes away.
-    fn band() -> Vec<f32> {
+    pub fn band() -> Vec<f32> {
         let note = |i: usize| [48.0, 55.0, 52.0, 57.0][i / 8000 % 4];
         let loud = |i: usize| (-((i % 8000) as f32) / 3000.0).exp() * 0.2;
         (0..160_000).map(|i| wave(note(i), i) * loud(i)).collect()
     }
 
     /// Somebody who sings an A and breathes, each second.
-    fn singer(loud: f32) -> Vec<f32> {
+    pub fn singer(loud: f32) -> Vec<f32> {
         let open = |i: usize| if i % 16_000 < 10_000 { loud } else { 0.0 };
         (0..160_000).map(|i| wave(57.5, i) * open(i)).collect()
     }
 
     /// An original voice: phrases of two seconds and a half, and hardly a rest between them.
-    fn original() -> Vec<f32> {
+    pub fn original() -> Vec<f32> {
         let open = |i: usize| if i % 48_000 < 8_000 { 0.0 } else { 0.15 };
         (0..160_000).map(|i| wave(57.5, i) * open(i)).collect()
     }
 
     /// Ten seconds of a drum, two times in a second, and nothing else.
-    fn drums() -> Vec<f32> {
+    pub fn drums() -> Vec<f32> {
         let mut seed = 1_u32;
         let mut noise = || {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -323,13 +332,13 @@ mod tests {
     }
 
     /// It arrives so many samples later, and from the wall again.
-    fn room(sound: &[f32], late: usize) -> Vec<f32> {
+    pub fn room(sound: &[f32], late: usize) -> Vec<f32> {
         let at = |i: usize, late: usize| i.checked_sub(late).map_or(0.0, |i| sound[i]);
         let arrives = |i| at(i, late) + 0.4 * at(i, late + 600);
         (0..sound.len()).map(arrives).collect()
     }
 
-    fn mix(a: &[f32], b: &[f32], loud: f32) -> Vec<f32> {
+    pub fn mix(a: &[f32], b: &[f32], loud: f32) -> Vec<f32> {
         a.iter().zip(b).map(|(a, b)| a + b * loud).collect()
     }
 
@@ -340,6 +349,17 @@ mod tests {
 
     /// The same with an original voice and any music.
     fn told_with(sound: &[f32], voice: &[f32], music: &[f32], gains: [f32; 2]) -> Vec<Reading> {
+        let told = told_at(sound, voice, music, gains);
+        told.into_iter().map(|(_, reading, _)| reading).collect()
+    }
+
+    /// And also when each one was, and whether the leak was known.
+    pub fn told_at(
+        sound: &[f32],
+        voice: &[f32],
+        music: &[f32],
+        gains: [f32; 2],
+    ) -> Vec<(i64, Reading, bool)> {
         let (mut live, mut leak, mut tones) = (Live::default(), Leak::default(), Tones::default());
         for start in (0..music.len()).step_by(STEP) {
             leak.plays(Playing {
@@ -353,7 +373,8 @@ mod tests {
             let piece: Vec<[f32; 1]> = piece.iter().map(|s| [*s]).collect();
             live.push(&piece, |reading, bands, ago| {
                 let ms = ((i + 1) * 160 - ago) as i64 / 16;
-                told.push(leak.without(reading, bands, ms, gains));
+                let reading = leak.without(reading, bands, ms, gains);
+                told.push((ms, reading, leak.knows()));
             });
         }
         told

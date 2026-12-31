@@ -5,26 +5,27 @@
 
 use std::io::Write;
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use crate::args::Sing;
-use crate::clock::{Clock, Moment};
+use crate::clock::Moment;
 use crate::devices::told;
-use crate::events::{Event, Failure, PROTOCOL, Speaker, Why};
-use crate::leak::Leak;
-use crate::microphone::Microphone;
+use crate::events::{Event, Failure, Kind, PROTOCOL, Speaker, Told, Why};
+use crate::leak::{Leak, Playing};
+use crate::microphone::{self, Microphone};
 use crate::orders::{Heard, Order, Orders};
-use crate::output::{Output, Target};
+use crate::output::Target;
 use crate::pitch::Reading;
 use crate::player::{Desk, Player};
+use crate::share::Share;
 use crate::song::Song;
+use crate::sounding::Sounding;
+use crate::tracks::RATE;
 
 /// How long it waits for an order before it looks at the devices, when it plays and when not.
 const TICK: Duration = Duration::from_millis(10);
 const REST: Duration = Duration::from_millis(200);
-/// Milliseconds between two positions.
-const POSITION: i64 = 100;
-
 const MS: i64 = 1_000_000;
 
 pub fn sing(
@@ -48,6 +49,7 @@ pub fn sing(
         desk,
         delay: args.delay,
         leak: Leak::default(),
+        share: Share::new(args),
         place: 0,
         on: None,
         speaker,
@@ -60,6 +62,7 @@ pub fn sing(
             Heard::Order(Order::Seek { ms }) => stage.seek(i64::from(ms), &orders)?,
             Heard::Order(Order::Volume { music, voice }) => stage.desk.volume(music, voice),
             Heard::Order(Order::Delay { ms }) => stage.delay = ms,
+            Heard::Order(Order::Share { on }) => stage.share(on)?,
             Heard::Order(Order::Stop) => return stage.done(false, &orders),
             Heard::Silence => stage.pause(Why::Silence, &orders)?,
             Heard::Absence => {
@@ -84,6 +87,8 @@ struct Stage<'a, W> {
     delay: i64,
     /// How much of the song gets to the microphone. It is the same after a pause.
     leak: Leak,
+    /// The voice for others, if it was asked.
+    share: Option<Share>,
     /// Where it goes on from, in milliseconds.
     place: i64,
     on: Option<On>,
@@ -94,19 +99,20 @@ struct Stage<'a, W> {
 struct On {
     microphone: Option<Microphone>,
     sounding: Sounding,
-}
-
-struct Sounding {
-    /// First the device, which uses what the thread prepares.
-    output: Output,
-    player: Player,
-    clock: Clock,
-    since: Moment,
-    /// The last position that was told, once it sounds.
-    told: Option<i64>,
+    /// What tones the song plays.
+    playing: Receiver<Playing>,
 }
 
 impl<W: Write> Stage<'_, W> {
+    fn share(&mut self, on: bool) -> Result<(), Failure> {
+        let share = self.share.as_mut().ok_or_else(|| {
+            let why = "there is nothing to share without --share";
+            Told::new(Kind::Internal, why)
+        })?;
+        share.turn(on);
+        Ok(())
+    }
+
     fn play(&mut self, microphone: bool, orders: &Orders) -> Result<(), Failure> {
         if self.on.is_some() {
             return Ok(());
@@ -126,11 +132,20 @@ impl<W: Write> Stage<'_, W> {
         } else {
             None
         };
-        match self.sound()? {
-            Ok(sounding) => {
+        self.sound(microphone, orders)
+    }
+
+    /// Makes the song sound from its place, with the microphone that is already open.
+    fn sound(&mut self, microphone: Option<Microphone>, orders: &Orders) -> Result<(), Failure> {
+        match self.start()? {
+            Ok((sounding, playing)) => {
+                if let Some(share) = &mut self.share {
+                    share.start(microphone.as_ref().map_or(RATE, Microphone::rate));
+                }
                 self.on = Some(On {
                     microphone,
                     sounding,
+                    playing,
                 });
                 Ok(())
             }
@@ -142,22 +157,16 @@ impl<W: Write> Stage<'_, W> {
         }
     }
 
-    /// Makes the song sound from its place.
-    fn sound(&mut self) -> Result<Result<Sounding, Why>, Failure> {
+    fn start(&mut self) -> Result<Result<(Sounding, Receiver<Playing>), Why>, Failure> {
         self.desk.enter();
         self.leak.jump();
         let target = match Target::find(&self.args.output) {
             Ok(target) => target,
             Err(why) => return Ok(Err(why)),
         };
-        let (player, mixer) = Player::start(&self.song, self.place, target.rate(), &self.desk)?;
-        Ok(target.play(mixer).map(|output| Sounding {
-            output,
-            player,
-            clock: Clock::default(),
-            since: Moment::now(),
-            told: None,
-        }))
+        let (player, mixer, playing) =
+            Player::start(&self.song, self.place, target.rate(), &self.desk)?;
+        Ok(Sounding::start(target, player, mixer).map(|sounding| (sounding, playing)))
     }
 
     /// Closes everything, the microphone first, and keeps the place.
@@ -165,6 +174,7 @@ impl<W: Write> Stage<'_, W> {
         let Some(On {
             microphone,
             sounding,
+            ..
         }) = self.on.take()
         else {
             return false;
@@ -176,8 +186,8 @@ impl<W: Write> Stage<'_, W> {
     }
 
     fn silence(&mut self, sounding: Sounding) {
-        if let Some(place) = sounding.clock.place(Moment::now()) {
-            self.place = (place / MS).clamp(0, self.length);
+        if let Some(place) = sounding.now() {
+            self.place = place.clamp(0, self.length);
         }
         self.desk.leave();
     }
@@ -200,6 +210,7 @@ impl<W: Write> Stage<'_, W> {
         let Some(On {
             microphone,
             sounding,
+            ..
         }) = self.on.take()
         else {
             self.place = ms;
@@ -207,20 +218,7 @@ impl<W: Write> Stage<'_, W> {
         };
         self.silence(sounding);
         self.place = ms;
-        match self.sound()? {
-            Ok(sounding) => {
-                self.on = Some(On {
-                    microphone,
-                    sounding,
-                });
-                Ok(())
-            }
-            Err(why) => {
-                drop(microphone);
-                orders.listening(false);
-                self.paused(why)
-            }
-        }
+        self.sound(microphone, orders)
     }
 
     fn done(&mut self, ended: bool, orders: &Orders) -> Result<(), Failure> {
@@ -233,59 +231,69 @@ impl<W: Write> Stage<'_, W> {
         let Some(On {
             microphone,
             sounding,
+            playing,
         }) = &mut self.on
         else {
             return Ok(false);
         };
-        sounding.player.check()?;
-        while let Ok(anchor) = sounding.player.anchors.pop() {
-            sounding.clock.anchor(anchor);
-        }
-        let place = sounding.clock.place(Moment::now()).map(|place| place / MS);
+        let place = sounding.place()?;
         if place.is_none() && self.place >= self.length {
             // It was asked to go to the end.
             return Ok(true);
         }
-        if sounding.output.lost() || sounding.clock.stopped(sounding.since) {
+        if sounding.lost() {
             self.pause(Why::Output, orders)?;
             return Ok(false);
         }
 
         if let Some(place) = place {
             let ms = place.min(self.length);
-            if sounding.told.is_none() {
-                let microphone = microphone.is_some();
-                self.speaker.say(&Event::Playing { ms, microphone })?;
-            }
-            if sounding.told.is_none_or(|told| ms >= told + POSITION) {
-                self.speaker.say(&Event::Position { ms })?;
-                sounding.told = Some(ms);
-            }
+            sounding.tell(ms, microphone.is_some(), self.speaker)?;
         }
 
         // They are taken even if there is no microphone to use them, so they don't pile up.
         let hears = microphone.is_some();
-        for playing in sounding.player.playing.try_iter().filter(|_| hears) {
+        for playing in playing.try_iter().filter(|_| hears) {
             self.leak.plays(playing);
         }
         if let Some(microphone) = microphone {
             let mut said = Ok(());
-            let (clock, delay, gains) = (&sounding.clock, self.delay, self.desk.gains());
-            let heard = microphone.listen(clock, |reading, bands, at| {
-                // What was heard before the song sounded is of nobody.
-                let ms = clock.place(at).map(|place| place / MS - delay);
-                if let Some(ms) = ms.filter(|ms| *ms >= 0)
-                    && said.is_ok()
-                {
-                    let Reading { note, level } = self.leak.without(reading, bands, ms, gains);
-                    let ms = Some(ms);
-                    said = self.speaker.say(&Event::Voice { ms, note, level });
+            let (clock, delay, gains) = (sounding.clock(), self.delay, self.desk.gains());
+            let heard = microphone.hear(clock, |heard| match heard {
+                microphone::Heard::Sound(sound, end) => {
+                    if let Some(share) = &mut self.share {
+                        share.hears(sound, end);
+                    }
+                }
+                microphone::Heard::Reading(reading, bands, at) => {
+                    // What was heard before the song sounded is of nobody.
+                    let ms = clock.place(at).map(|place| place / MS - delay);
+                    if let Some(ms) = ms.filter(|ms| *ms >= 0)
+                        && said.is_ok()
+                    {
+                        let left = self.leak.without(reading, bands, ms, gains);
+                        if let Some(share) = &mut self.share {
+                            share.reads(left, self.leak.knows(), at);
+                        }
+                        let Reading { note, level } = left;
+                        let ms = Some(ms);
+                        said = self.speaker.say(&Event::Voice { ms, note, level });
+                    }
                 }
             });
             said?;
             if let Err(why) = heard {
                 self.pause(why, orders)?;
                 return Ok(false);
+            }
+        }
+        if let Some(share) = &mut self.share {
+            if !hears {
+                share.rests(Moment::now());
+            }
+            while let Some(shared) = share.next(sounding.clock(), self.delay)? {
+                let (ms, opus) = (shared.ms, shared.opus);
+                self.speaker.say(&Event::Sound { ms, opus })?;
             }
         }
         Ok(place.is_some_and(|place| place >= self.length))
