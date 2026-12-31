@@ -1,6 +1,6 @@
 [package]
 name = "ymd-karaoke"
-version = "0.1.0"
+version = "0.2.0"
 description = "Plays a karaoke song and listens to who sings it, for ymd"
 repository = "https://github.com/Sakuori/ymd-karaoke"
 license = "MIT"
