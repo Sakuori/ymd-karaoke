@@ -83,7 +83,7 @@ El archivo no trae la letra: sus tiempos los pone ymd. Con ellos decide **qué p
 
 ```
 ymd-karaoke sing --protocol 1 --song carpeta [--microphone ID] [--output ID]
-                 [--music 0.8] [--voice 0.2] [--delay 0] [--share 1]
+                 [--music 0.8] [--voice 0.2] [--delay 0] [--key 0] [--share 1]
 ```
 
 | Argumento | Qué es |
@@ -92,6 +92,7 @@ ymd-karaoke sing --protocol 1 --song carpeta [--microphone ID] [--output ID]
 | `--microphone`, `--output` | Un `id` de `devices`. Sin ellos, los que el sistema use por defecto |
 | `--music`, `--voice` | El volumen de la música y el de la voz original, de 0 a 1. El programa ya aplica la curva del oído. Sin ellos, 0.8 y 0 |
 | `--delay` | El retraso de estos dispositivos, de -500 a 1000. Se resta al lugar de cada `voice` y de cada `sound` |
+| `--key` | Cuántos semitonos más aguda suena la canción, o más grave si es negativo: un entero de -6 a 6. Se mueven la música y la voz original, a la misma velocidad. Sin él, 0: como se grabó |
 | `--share` | Con `1` dice también la voz, en líneas `sound`, para que otros la oigan. Con `0` dice solo el lugar hasta que se pida con `share`. Sin él no hay `sound` ni forma de pedirlo |
 
 Empieza **en pausa** y con el micrófono cerrado: no suena ni se oye nada hasta `play`.
@@ -107,6 +108,7 @@ Un objeto JSON por línea en `stdin`, de menos de 1 KB:
 | `{"do":"seek","ms":0}` | Va a otro lugar, y sigue sonando o en pausa como estaba. Si sonaba y es el final, la canción termina |
 | `{"do":"volume","music":0.8,"voice":0.2}` | Cambia los dos volúmenes |
 | `{"do":"delay","ms":120}` | Cambia el retraso, para ajustarlo de oído |
+| `{"do":"key","semitones":-2}` | Cambia el tono, con los mismos valores que `--key`. Si sonaba, sigue en el mismo lugar con un corte corto y el micrófono abierto, y dice otra vez `playing`. En pausa no dice nada. Si ya era ese, no hace nada. De varias seguidas cuenta solo la última |
 | `{"do":"share","on":false}` | Deja de compartir la voz en el momento, y descarta lo que estaba por salir. Con `true` empieza de nuevo. Sin `--share` es un error |
 | `{"do":"alive"}` | No hace nada: dice que ymd sigue ahí |
 | `{"do":"stop"}` | Termina ya |
@@ -133,7 +135,7 @@ Una orden que no se entiende termina el programa con `internal`: es un fallo de 
 | Línea | Cuándo |
 |---|---|
 | `ready` | Una vez, la primera. Ya se puede mandar `play` |
-| `playing` | Ya suena. `microphone` dice si el micrófono está abierto. También después de `seek`, si sonaba |
+| `playing` | Ya suena. `microphone` dice si el micrófono está abierto. También después de `seek` y de `key`, si sonaba |
 | `position` | Unas 10 veces por segundo mientras suena: lo que se oye **ahora**, no lo que se mandó a la tarjeta de sonido. Entre dos, la ventana avanza sola |
 | `voice` | Unas 30 veces por segundo mientras el micrófono está abierto. `ms` es el lugar de la canción que se oía al cantar, ya corregido con el retraso. `note` es `null` si no hay un tono claro. `level` es el volumen de la voz, de 0 a 1 |
 | `sound` | Solo con `--share`, 10 veces por segundo mientras suena. Se explica abajo |
@@ -141,6 +143,10 @@ Una orden que no se entiende termina el programa con `internal`: es un fallo de 
 | `done` | La última. `ended` es `true` si la canción llegó al final y `false` si se pidió `stop` |
 
 Las `voice`, `position` y `sound` que llegan antes de un `playing` o `paused` son del lugar anterior. Una `voice` puede llegar hasta 100 ms después de la `position` del mismo momento.
+
+**`note` es siempre de la canción como se grabó**, suene en el tono que suene: con la canción 2 semitonos más aguda, a lo que oye le resta 2. Por eso `song.json`, las barras y los puntos no cambian con el tono, y quien sigue en el tono de antes desafina. Tras un `key`, lo que se cantó con el tono anterior y llega tarde por el retraso no se dice.
+
+`hear` no tiene tono y suena siempre como se grabó. Con `--share`, quien oye tendría la voz en un tono y la música en otro: ymd no los usa juntos.
 
 **`level`** va en decibelios: 0 es -60 dB o menos y 1 es lo más fuerte que cabe, así que 0.3 son 18 dB. El programa ya quitó lo que sale de los parlantes y entra al micrófono, porque sabe qué está sonando. Con quien calla, `level` queda en 0 aunque la música se cuele. Cuánto llega de los parlantes lo aprende con la música, en los ratos en que la voz original calla: tarda medio segundo de esos ratos. Por eso quien canta igual que la voz original se oye aunque ella suene, a cualquier volumen. Sin música con la que comparar, como en un comienzo a capela o con `--music` en 0, puede tomar por fuga a quien la copia muy de cerca.
 

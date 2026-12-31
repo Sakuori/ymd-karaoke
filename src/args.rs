@@ -5,6 +5,7 @@ use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use crate::events::PROTOCOL;
+use crate::key::Key;
 
 #[derive(Debug, PartialEq)]
 pub enum Args {
@@ -38,6 +39,8 @@ pub struct Sing {
     pub voice: f32,
     /// How late the voice comes with these devices, in milliseconds.
     pub delay: i64,
+    /// How much higher or lower the song is played.
+    pub key: Key,
     /// The voice is also for others, now or once it is asked. Nothing if it never is.
     pub share: Option<bool>,
 }
@@ -145,6 +148,10 @@ impl Given {
         Ok(volume)
     }
 
+    fn key(&mut self, name: &str) -> Result<Key, String> {
+        Key::try_from(self.number(name, 0_i64)?).map_err(|_| format!("{name} goes from -6 to 6"))
+    }
+
     fn turned(&mut self, name: &str) -> Result<Option<bool>, String> {
         match self.text(name)?.as_deref() {
             None => Ok(None),
@@ -200,6 +207,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
                 music: given.volume("--music", 0.8)?,
                 voice: given.volume("--voice", 0.0)?,
                 delay: given.number("--delay", 0)?,
+                key: given.key("--key")?,
                 share: given.turned("--share")?,
             };
             if !DELAYS.contains(&sing.delay) {
@@ -267,13 +275,14 @@ mod tests {
                 music: 0.8,
                 voice: 0.0,
                 delay: 0,
+                key: Key::default(),
                 share: None,
             })
         );
         assert_eq!(
             read(
                 "sing --song s --microphone wasapi:{1} --output alsa:pipewire --music 1 \
-                 --voice 0.25 --delay -20 --share 1 --protocol 1"
+                 --voice 0.25 --delay -20 --key -2 --share 1 --protocol 1"
             )
             .unwrap(),
             Args::Sing(Sing {
@@ -283,6 +292,7 @@ mod tests {
                 music: 1.0,
                 voice: 0.25,
                 delay: -20,
+                key: Key::try_from(-2).unwrap(),
                 share: Some(true),
             })
         );
@@ -349,6 +359,10 @@ mod tests {
             ("sing --protocol 1 --song s --music 1.1", "from 0 to 1"),
             ("sing --protocol 1 --song s --voice NaN", "from 0 to 1"),
             ("sing --protocol 1 --song s --delay 1001", "out of range"),
+            ("sing --protocol 1 --song s --key 7", "from -6 to 6"),
+            ("sing --protocol 1 --song s --key -7", "from -6 to 6"),
+            ("sing --protocol 1 --song s --key 1.5", "not a number"),
+            ("sing --protocol 1 --song s --key up", "not a number"),
             ("sing --protocol 1 --song s --share yes", "0 or 1"),
             ("sing --protocol 1 --song s --private x", "unknown argument"),
             ("sing --protocol 1 --song s --song t", "unknown argument"),
@@ -369,6 +383,7 @@ mod tests {
                 "unknown argument",
             ),
             ("hear --protocol 1 --song s --share 1", "unknown argument"),
+            ("hear --protocol 1 --song s --key 1", "unknown argument"),
             ("delay --protocol 1 --share 1", "unknown argument"),
             ("template --protocol 1", "--out is missing"),
             ("template --protocol 1 --in i --out o", "unknown argument"),

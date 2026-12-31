@@ -17,6 +17,7 @@ use serde::de::DeserializeOwned;
 
 use crate::args::DELAYS;
 use crate::events::{Kind, Told};
+use crate::key::Key;
 
 /// Without an order for this long, the microphone closes.
 pub const SILENCE: Duration = Duration::from_secs(2);
@@ -58,6 +59,7 @@ pub enum Order {
     Seek { ms: u32 },
     Volume { music: f32, voice: f32 },
     Delay { ms: i64 },
+    Key { semitones: Key },
     Share { on: bool },
     Alive,
     Stop,
@@ -217,6 +219,15 @@ impl<O: Asked> Orders<O> {
     }
 }
 
+/// The program ends with its orders, but the tests go on. Without this, ten seconds after one of
+/// them whoever watches would take the rest for a program that is stuck, and end it.
+#[cfg(test)]
+impl<O> Drop for Orders<O> {
+    fn drop(&mut self) {
+        self.life.turn.store(NEVER, Ordering::Relaxed);
+    }
+}
+
 fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Result<(), Told> {
     let thread = thread::Builder::new().name(name.into()).spawn(work);
     // They end with the program.
@@ -309,6 +320,7 @@ mod tests {
             "{\"do\":\"seek\",\"ms\":1200}\n",
             "{\"do\":\"volume\",\"music\":0.5,\"voice\":1}\n",
             "{\"do\":\"delay\",\"ms\":-20}\n",
+            "{\"do\":\"key\",\"semitones\":-2}\n",
             "{\"do\":\"share\",\"on\":false}\n",
             "{\"do\":\"alive\"}\n",
         ));
@@ -321,6 +333,9 @@ mod tests {
                 voice: 1.0,
             },
             Order::Delay { ms: -20 },
+            Order::Key {
+                semitones: Key::try_from(-2).unwrap(),
+            },
             Order::Share { on: false },
             Order::Alive,
             // The input was closed.
@@ -339,6 +354,12 @@ mod tests {
             "{\"do\":\"seek\",\"ms\":-1}\n",
             "{\"do\":\"volume\",\"music\":2,\"voice\":0}\n",
             "{\"do\":\"delay\",\"ms\":5000}\n",
+            "{\"do\":\"key\",\"semitones\":7}\n",
+            "{\"do\":\"key\",\"semitones\":-7}\n",
+            "{\"do\":\"key\",\"semitones\":1.5}\n",
+            "{\"do\":\"key\",\"semitones\":null}\n",
+            "{\"do\":\"key\"}\n",
+            "{\"do\":\"key\",\"semitones\":1,\"other\":1}\n",
             "{\"do\":\"alive\"}",
             "\n",
             long.leak(),

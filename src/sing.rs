@@ -12,6 +12,7 @@ use crate::args::Sing;
 use crate::clock::Moment;
 use crate::devices::told;
 use crate::events::{Event, Failure, Kind, PROTOCOL, Speaker, Told, Why};
+use crate::key::Key;
 use crate::leak::{Leak, Playing};
 use crate::microphone::{self, Microphone};
 use crate::orders::{Heard, Order, Orders};
@@ -48,6 +49,7 @@ pub fn sing(
         length,
         desk,
         delay: args.delay,
+        key: args.key,
         leak: Leak::default(),
         share: Share::new(args),
         place: 0,
@@ -62,6 +64,7 @@ pub fn sing(
             Heard::Order(Order::Seek { ms }) => stage.seek(i64::from(ms), &orders)?,
             Heard::Order(Order::Volume { music, voice }) => stage.desk.volume(music, voice),
             Heard::Order(Order::Delay { ms }) => stage.delay = ms,
+            Heard::Order(Order::Key { semitones }) => stage.key = semitones,
             Heard::Order(Order::Share { on }) => stage.share(on)?,
             Heard::Order(Order::Stop) => return stage.done(false, &orders),
             Heard::Silence => stage.pause(Why::Silence, &orders)?,
@@ -69,7 +72,10 @@ pub fn sing(
                 stage.close(&orders);
                 return Err(told(Why::Silence).into());
             }
-            Heard::Order(Order::Alive) | Heard::Nothing => {}
+            Heard::Order(Order::Alive) => {}
+            // Of some orders for the key in a row only the last one counts, so it is changed once
+            // no more come.
+            Heard::Nothing => stage.turn(&orders)?,
         }
         if stage.tick(&orders)? {
             return stage.done(true, &orders);
@@ -85,6 +91,8 @@ struct Stage<'a, W> {
     desk: Arc<Desk>,
     /// How late the voice comes, in milliseconds.
     delay: i64,
+    /// The key that was asked. What sounds is in it once no more orders wait.
+    key: Key,
     /// How much of the song gets to the microphone. It is the same after a pause.
     leak: Leak,
     /// The voice for others, if it was asked.
@@ -101,6 +109,11 @@ struct On {
     sounding: Sounding,
     /// What tones the song plays.
     playing: Receiver<Playing>,
+    /// The key that sounds.
+    key: Key,
+    /// Since which place, in milliseconds, if there was another one before. A voice that comes
+    /// late may still be for that one.
+    since: Option<i64>,
 }
 
 impl<W: Write> Stage<'_, W> {
@@ -135,6 +148,19 @@ impl<W: Write> Stage<'_, W> {
         self.sound(microphone, orders)
     }
 
+    /// Goes on from the same place in the key that was asked, if it is not the one that sounds.
+    fn turn(&mut self, orders: &Orders) -> Result<(), Failure> {
+        let Some(on) = self.on.take_if(|on| on.key != self.key) else {
+            return Ok(());
+        };
+        self.silence(on.sounding);
+        self.sound(on.microphone, orders)?;
+        if let Some(on) = &mut self.on {
+            on.since = Some(self.place);
+        }
+        Ok(())
+    }
+
     /// Makes the song sound from its place, with the microphone that is already open.
     fn sound(&mut self, microphone: Option<Microphone>, orders: &Orders) -> Result<(), Failure> {
         match self.start()? {
@@ -146,6 +172,8 @@ impl<W: Write> Stage<'_, W> {
                     microphone,
                     sounding,
                     playing,
+                    key: self.key,
+                    since: None,
                 });
                 Ok(())
             }
@@ -165,7 +193,7 @@ impl<W: Write> Stage<'_, W> {
             Err(why) => return Ok(Err(why)),
         };
         let (player, mixer, playing) =
-            Player::start(&self.song, self.place, target.rate(), &self.desk)?;
+            Player::start(&self.song, self.place, self.key, target.rate(), &self.desk)?;
         Ok(Sounding::start(target, player, mixer).map(|sounding| (sounding, playing)))
     }
 
@@ -232,6 +260,8 @@ impl<W: Write> Stage<'_, W> {
             microphone,
             sounding,
             playing,
+            key,
+            since,
         }) = &mut self.on
         else {
             return Ok(false);
@@ -275,7 +305,12 @@ impl<W: Write> Stage<'_, W> {
                         if let Some(share) = &mut self.share {
                             share.reads(left, self.leak.knows(), at);
                         }
+                        if since.is_some_and(|since| ms < since) {
+                            return;
+                        }
                         let Reading { note, level } = left;
+                        // Only here: all that is told is of the song as it was made.
+                        let note = note.map(|note| key.undo(note));
                         let ms = Some(ms);
                         said = self.speaker.say(&Event::Voice { ms, note, level });
                     }

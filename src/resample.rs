@@ -101,16 +101,23 @@ pub const AROUND: usize = 18;
 const PLACES: usize = 64;
 
 impl Default for Between {
+    /// To go hardly faster than the sound.
     fn default() -> Self {
-        let place = |i| filter(i as f64 / PLACES as f64, AROUND, CUT);
+        Self::faster(1.0)
+    }
+}
+
+impl Between {
+    /// To go so many times faster. The tones that would not fit are left out.
+    pub fn faster(times: f64) -> Self {
+        let cut = CUT / times.max(1.0);
+        let place = |i| filter(i as f64 / PLACES as f64, AROUND, cut);
         Self {
             filters: (0..=PLACES).map(place).collect(),
             filter: vec![0.0; 2 * AROUND],
         }
     }
-}
 
-impl Between {
     /// How much each sample around a place counts. The first one is `AROUND - 1` before it.
     pub fn at(&mut self, place: f64) -> &[f32] {
         let place = place.fract() * PLACES as f64;

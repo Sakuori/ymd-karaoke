@@ -2,54 +2,91 @@
 
 use std::f32::consts::PI;
 
-pub struct Fft {
-    /// A Hann window, so the edges of the piece don't sound as tones.
-    window: Vec<f32>,
-    /// One turn around the circle, in as many steps as samples.
-    turn: Vec<[f32; 2]>,
-    work: Vec<[f32; 2]>,
+/// A number of two parts, as the tones are: how loud, and where in its turn.
+pub type Wave = [f32; 2];
+
+/// Goes from a sound to its tones.
+pub struct Transform {
+    size: usize,
+    /// Half a turn around the circle for each round, in twice as many steps as the one before.
+    rounds: Vec<Vec<Wave>>,
 }
 
-impl Fft {
+impl Transform {
     /// For pieces of `size` samples, rounded up to a power of two.
     pub fn new(size: usize) -> Self {
         let size = size.next_power_of_two();
-        let angle = |i: usize| 2.0 * PI * i as f32 / size as f32;
+        let round = |bits: u32| {
+            let half = 1 << bits;
+            let angle = |i: usize| PI * i as f32 / half as f32;
+            let turn = |i| [angle(i).cos(), -angle(i).sin()];
+            (0..half).map(turn).collect()
+        };
         Self {
-            window: (0..size).map(|i| 0.5 - 0.5 * angle(i).cos()).collect(),
-            turn: (0..size)
-                .map(|i| [angle(i).cos(), -angle(i).sin()])
-                .collect(),
-            work: vec![[0.0; 2]; size],
+            size,
+            rounds: (0..size.trailing_zeros()).map(round).collect(),
         }
     }
 
-    /// How loud each tone is, from the lowest to half the rate. What is missing is silence.
-    pub fn loudness(&mut self, sound: &[f32]) -> impl Iterator<Item = f32> {
-        let size = self.work.len();
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    /// Leaves in `tones` those of a sound. What is missing is silence.
+    pub fn run(&self, sound: impl IntoIterator<Item = Wave>, tones: &mut Vec<Wave>) {
+        let size = self.size();
+        tones.clear();
+        tones.resize(size, [0.0; 2]);
         let bits = size.trailing_zeros();
-        for (i, window) in self.window.iter().enumerate() {
+        for (i, sample) in sound.into_iter().take(size).enumerate() {
             let place = i.reverse_bits() >> (usize::BITS - bits.max(1));
-            let sample = sound.get(i).copied().unwrap_or(0.0);
-            if let Some(work) = self.work.get_mut(place) {
-                *work = [sample * window, 0.0];
+            if let Some(tone) = tones.get_mut(place) {
+                *tone = sample;
             }
         }
-        let mut half = 1;
-        while half < size {
-            let step = size / (2 * half);
-            for block in self.work.chunks_exact_mut(2 * half) {
+        for round in &self.rounds {
+            let half = round.len();
+            for block in tones.chunks_exact_mut(2 * half) {
                 let (low, high) = block.split_at_mut(half);
-                let turns = self.turn.iter().step_by(step);
-                for ((a, b), [cos, sin]) in low.iter_mut().zip(high).zip(turns) {
+                for ((a, b), [cos, sin]) in low.iter_mut().zip(high).zip(round) {
                     let turned = [b[0] * cos - b[1] * sin, b[0] * sin + b[1] * cos];
                     *b = [a[0] - turned[0], a[1] - turned[1]];
                     *a = [a[0] + turned[0], a[1] + turned[1]];
                 }
             }
-            half *= 2;
         }
-        let tones = self.work.iter().take(size / 2 + 1);
+    }
+}
+
+/// A Hann window, so the edges of a piece don't sound as tones.
+pub fn window(size: usize) -> Vec<f32> {
+    let angle = |i: usize| 2.0 * PI * i as f32 / size as f32;
+    (0..size).map(|i| 0.5 - 0.5 * angle(i).cos()).collect()
+}
+
+pub struct Fft {
+    transform: Transform,
+    window: Vec<f32>,
+    work: Vec<Wave>,
+}
+
+impl Fft {
+    /// For pieces of `size` samples, rounded up to a power of two.
+    pub fn new(size: usize) -> Self {
+        let transform = Transform::new(size);
+        Self {
+            window: window(transform.size()),
+            transform,
+            work: Vec::new(),
+        }
+    }
+
+    /// How loud each tone is, from the lowest to half the rate. What is missing is silence.
+    pub fn loudness(&mut self, sound: &[f32]) -> impl Iterator<Item = f32> {
+        let seen = sound.iter().zip(&self.window);
+        let seen = seen.map(|(sample, window)| [sample * window, 0.0]);
+        self.transform.run(seen, &mut self.work);
+        let tones = self.work.iter().take(self.work.len() / 2 + 1);
         tones.map(|[re, im]| (re * re + im * im).sqrt())
     }
 }

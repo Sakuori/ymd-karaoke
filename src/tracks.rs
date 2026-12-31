@@ -242,7 +242,7 @@ impl Playing<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::f32::consts::TAU;
     use std::path::PathBuf;
@@ -269,7 +269,15 @@ mod tests {
         path
     }
 
-    fn play(track: &Track, start: u64) -> Vec<Frame> {
+    /// A track with that sound, once it was compressed.
+    pub fn track(name: &str, frames: &[Frame]) -> Track {
+        let path = write(name, frames);
+        let track = Track::open(&path);
+        std::fs::remove_file(path).unwrap();
+        track.unwrap()
+    }
+
+    pub fn play(track: &Track, start: u64) -> Vec<Frame> {
         let (mut playing, mut out) = (track.from(start).unwrap(), Vec::new());
         while playing.next(&mut out).unwrap() {}
         out
