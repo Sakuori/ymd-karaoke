@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::arrivals::{Arrivals, Line, MS};
 use crate::events::Told;
-use crate::pace::{GIVEN, Next, Pace};
+use crate::pace::{GIVEN, Next, Pace, START};
 use crate::pcm::Frame;
 use crate::player::{Both, Pieces};
 use crate::reel::Reel;
@@ -114,8 +114,7 @@ pub struct Follower<M> {
     place: Option<f64>,
     /// The sound of the next block comes from nothing.
     comes: bool,
-    /// How much voice it needs to start, and the place where it stopped, if it did.
-    start: i64,
+    /// The place where it stopped, if it did.
     after: i64,
     /// Where the song ends.
     length: i64,
@@ -126,8 +125,6 @@ pub struct Follower<M> {
 /// Where and how to start.
 #[derive(Debug, Clone, Copy)]
 pub struct Start {
-    /// How much voice it waits for.
-    pub voice: i64,
     /// It does not go back a little from here, if it was waiting for the voice.
     pub after: Option<i64>,
     /// How long the song is.
@@ -143,12 +140,11 @@ impl<M: Music> Follower<M> {
             arrivals: Arrivals::default(),
             between: Between::default(),
             pace: match start.after {
-                Some(_) => Pace::again(start.voice),
-                None => Pace::new(start.voice),
+                Some(_) => Pace::again(),
+                None => Pace::default(),
             },
             place: None,
             comes: true,
-            start: start.voice,
             after: start.after.unwrap_or(0),
             length: start.length,
             over: false,
@@ -223,12 +219,12 @@ impl<M: Music> Follower<M> {
         let place = if self.over {
             oldest
         } else {
-            (newest - self.start).max(oldest)
+            (newest - START).max(oldest)
         };
         // A little back is what was already heard. Far back, the singer is somewhere else.
         let goes_back = (place + 1..place + 3000 * MS).contains(&self.after);
         let place = if goes_back { self.after } else { place };
-        (self.over || newest - place >= self.start).then_some(place)
+        (self.over || newest - place >= START).then_some(place)
     }
 
     /// If the singer left before the end, it is over with the voice.
@@ -359,7 +355,6 @@ pub fn ahead(rate: u32) -> usize {
 mod tests {
     use super::*;
     use crate::arrivals::tests::line;
-    use crate::pace::START;
     use crate::tracks::Writer;
     use std::f32::consts::TAU;
 
@@ -385,7 +380,6 @@ mod tests {
 
     fn steady(length: i64) -> Follower<Steady> {
         let start = Start {
-            voice: START,
             after: None,
             length: length * MS,
         };
@@ -495,7 +489,6 @@ mod tests {
         // from the start of the song.
         for (from, place) in [(4200, 5000), (8000, 8000), (0, 0)] {
             let start = Start {
-                voice: START,
                 after: Some(5000 * MS),
                 length: 60_000 * MS,
             };

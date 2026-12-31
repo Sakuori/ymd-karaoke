@@ -16,7 +16,7 @@ use ymd_karaoke::arrivals::{Line, MS};
 use ymd_karaoke::clock::{Anchor, Clock, Moment};
 use ymd_karaoke::events::Told;
 use ymd_karaoke::follow::{BLOCK, Follower, Music, Start, Turn};
-use ymd_karaoke::pace::{GIVEN, MOST, START};
+use ymd_karaoke::pace::{GIVEN, START};
 use ymd_karaoke::packets::{Packet, STEP, Unpacker};
 use ymd_karaoke::pitch::{self, Live};
 use ymd_karaoke::reel::Reel;
@@ -162,13 +162,7 @@ struct Heard {
 /// Hears lines that arrive each one at its time, in milliseconds since the song started for who
 /// sings, with a device so many times faster than the clock of the singer.
 fn hear(lines: &[(f64, Said)], seconds: usize, speed: f64) -> Heard {
-    hear_with(START, lines, seconds, speed)
-}
-
-/// The same, for who waits for so much voice to start.
-fn hear_with(voice: i64, lines: &[(f64, Said)], seconds: usize, speed: f64) -> Heard {
     let start = Start {
-        voice,
         after: None,
         length: (seconds * RATE) as i64,
     };
@@ -481,7 +475,6 @@ fn a_singer_that_stops_and_goes_on_is_heard_again() {
     let mut lines = arrive(&SUNG);
     lines.retain(|(at, _)| !(6000.0..10_000.0).contains(at));
     let start = Start {
-        voice: START,
         after: None,
         length: 19 * RATE as i64,
     };
@@ -506,29 +499,24 @@ fn a_singer_that_stops_and_goes_on_is_heard_again() {
 }
 
 #[test]
-fn who_waited_for_more_voice_loses_none_of_it() {
-    for start in [START, START + 400 * MS, MOST] {
-        let mut lines = arrive(&SUNG);
-        delay(&mut lines, |i| chance(i) * 300.0);
-        let heard = hear_with(start, &lines, SECONDS, 1.0);
-        assert_eq!(heard.jumps, 0, "{start}");
-        let noticed = notice(compared(&VOICE), compared(&heard.voice));
-        assert!(
-            noticed.holes == 0 && noticed.noise == 0,
-            "{start}: {noticed:?}"
-        );
+fn a_road_that_trembles_takes_nothing_from_the_voice() {
+    let mut lines = arrive(&SUNG);
+    delay(&mut lines, |i| chance(i) * 300.0);
+    let heard = hear(&lines, SECONDS, 1.0);
+    assert_eq!(heard.jumps, 0);
+    let noticed = notice(compared(&VOICE), compared(&heard.voice));
+    assert!(noticed.holes == 0 && noticed.noise == 0, "{noticed:?}");
 
-        // After a jump it is as far behind the voice as when it started.
-        let then = SUNG.iter().filter(|(ms, _)| *ms >= 10_000);
-        let sung: Vec<Said> = SUNG[..40].iter().chain(then.take(40)).cloned().collect();
-        let heard = hear_with(start, &arrive_in_turn(&sung), SECONDS, 1.0);
-        assert_eq!(heard.jumps, 1, "{start}");
-        // Each line arrives when its end is sung.
-        let away = 40.0 * 100.0 - sung[40].0 as f64 - 100.0;
-        let (_, late) = heard.late.iter().find(|(there, _)| *there > 9000).unwrap();
-        let behind = late - away - (start / MS) as f64;
-        assert!(behind.abs() <= 110.0, "{start}: {behind}");
-    }
+    // After a jump it is as far behind the voice as when it started.
+    let then = SUNG.iter().filter(|(ms, _)| *ms >= 10_000);
+    let sung: Vec<Said> = SUNG[..40].iter().chain(then.take(40)).cloned().collect();
+    let heard = hear(&arrive_in_turn(&sung), SECONDS, 1.0);
+    assert_eq!(heard.jumps, 1);
+    // Each line arrives when its end is sung.
+    let away = 40.0 * 100.0 - sung[40].0 as f64 - 100.0;
+    let (_, late) = heard.late.iter().find(|(there, _)| *there > 9000).unwrap();
+    let behind = late - away - (START / MS) as f64;
+    assert!(behind.abs() <= 110.0, "{behind}");
 }
 
 #[test]
@@ -742,18 +730,18 @@ fn it_goes_on_from_where_it_waited() {
 }
 
 #[test]
-fn each_time_that_the_voice_stops_it_waits_for_more() {
+fn however_many_times_the_voice_stops_it_waits_for_the_same() {
     let mut hearing = Hearing::start(&[]);
     hearing.0.wait("ready");
-    // With 100 ms less than it needs it does not start, and then it needs 200 more.
-    for (i, lines) in (1..).zip([5, 7, 9, 11, 13, 13]) {
-        let all = hearing.follow_until(&from(2000 * i)[..lines], "paused");
-        assert_eq!(all.len(), 1, "{lines}: {all:?}");
-        assert_eq!(all[0].1["why"], "waiting", "{lines}");
+    // With 100 ms less than it needs it does not start.
+    let all = hearing.follow_until(&from(2000)[..5], "paused");
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0].1["why"], "waiting");
+    // To wait for more each time would only leave it further behind.
+    for i in 2..5 {
+        let all = hearing.follow_until(&from(3000 * i)[..7], "paused");
+        assert_eq!(of(&all, "playing").len(), 1, "{i}: {all:?}");
     }
-    // But never more than 1.4 seconds.
-    let all = hearing.follow_until(&from(14_000)[..15], "playing");
-    assert!(of(&all, "paused").is_empty(), "{all:?}");
 }
 
 #[test]
