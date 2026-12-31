@@ -217,6 +217,15 @@ impl<O: Asked> Orders<O> {
     }
 }
 
+/// The program ends with its orders, but the tests go on. Without this, ten seconds after one of
+/// them whoever watches would take the rest for a program that is stuck, and end it.
+#[cfg(test)]
+impl<O> Drop for Orders<O> {
+    fn drop(&mut self) {
+        self.life.turn.store(NEVER, Ordering::Relaxed);
+    }
+}
+
 fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Result<(), Told> {
     let thread = thread::Builder::new().name(name.into()).spawn(work);
     // They end with the program.
