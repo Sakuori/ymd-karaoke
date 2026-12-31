@@ -20,7 +20,6 @@ use crate::events::{Event, Failure, PROTOCOL, Speaker, Told, Why};
 use crate::follow::{self, Band, Come, Follower, News, Start};
 use crate::orders::{Asked, Heard, Orders, are_volumes};
 use crate::output::Target;
-use crate::pace::{MOST, START};
 use crate::player::{Desk, Player};
 use crate::song::{self, Song};
 use crate::sounding::Sounding;
@@ -31,8 +30,6 @@ const TICK: Duration = Duration::from_millis(10);
 const REST: Duration = Duration::from_millis(200);
 /// Lines that wait for the thread that plays them. If there are more, it is not playing.
 const LINES: usize = 64;
-/// Each time that the voice stops coming it waits for some more of it to start, up to a most.
-const MORE: i64 = 200 * MS;
 /// How long it waits to try again an output that does not open.
 const AGAIN: Duration = Duration::from_secs(2);
 /// Between two positions, in milliseconds, the song goes on by a tenth of a second. What is out of
@@ -112,7 +109,6 @@ pub fn hear(
         track,
         length,
         desk,
-        start: START,
         place: 0,
         waits: false,
         tries: Tries::default(),
@@ -178,8 +174,6 @@ struct Hall<'a, W> {
     /// Milliseconds of the song.
     length: i64,
     desk: Arc<Desk>,
-    /// How much voice it waits for to start, in samples of 48 kHz.
-    start: i64,
     /// Where it was the last time that it sounded, in milliseconds, and whether it is there
     /// because the voice stopped coming.
     place: i64,
@@ -233,7 +227,6 @@ impl<W: Write> Hall<'_, W> {
         let (tell, news) = mpsc::channel();
         let (track, shift) = (Arc::clone(&self.track), self.args.shift * MS);
         let start = Start {
-            voice: self.start,
             after: self.waits.then_some(self.place * MS),
             length: self.length * MS,
         };
@@ -317,7 +310,6 @@ impl<W: Write> Hall<'_, W> {
             on.sounding.tell(ms, false, self.speaker)?;
         }
         if waits {
-            self.start = (self.start + MORE).min(MOST);
             self.pause(Why::Waiting)?;
             return Ok(false);
         }

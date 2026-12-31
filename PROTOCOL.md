@@ -206,7 +206,7 @@ De menos de 4 KB. Una más larga se descarta sin terminar el programa.
 | `{"do":"end"}` | Ya no viene más voz. Suena lo que queda y termina con `"ended":true` |
 | `{"do":"alive"}`, `{"do":"stop"}` | Como en `sing` |
 
-**No hay `play`.** Empieza solo cuando tiene 600 ms de voz por delante, y con 0,2 s más cada vez que la voz se cortó, hasta 1,4 s. Ese es el colchón: después de un salto vuelve a ser el mismo.
+**No hay `play`.** Empieza solo cuando tiene 600 ms de voz por delante. Ese es el colchón, y es el mismo después de un salto o de un corte.
 
 **`end`.** Si la voz termina a menos de 2 s del final, la canción suena hasta el final. Si quien canta la dejó antes, termina con la última voz.
 
@@ -233,8 +233,8 @@ Lo mismo que `sing`, sin `voice` ni `sound`. `playing` lleva siempre `"microphon
 | La voz tiembla en el camino, o los relojes de los dos equipos no van igual | Busca ir entre 0,4 y 1,4 s detrás de la última voz, lo menos que el camino permita. Para eso la canción va hasta 5 milésimas más rápida o más lenta, que no se nota |
 | Falta un trozo | Lo completa hasta 100 ms, y luego calla. La música sigue |
 | Un trozo llega tarde | No suena |
-| Queda 0,9 s más lejos de la última voz que su colchón (1,5 s la primera vez), o toda llega tarde durante un segundo, o se corta y vuelve cuatro veces en 3 s, o quien canta vuelve atrás sin que llegue el `pause` | Salta, adelante o atrás, con un fundido corto, y dice otra vez `playing` con el lugar nuevo |
-| La voz se corta | La música sigue 2 s y se pausa con `waiting`. Cuando vuelve, sigue sola |
+| Queda a más de 1,5 s de la última voz, o toda llega tarde durante un segundo, o se corta y vuelve cuatro veces en 3 s, o quien canta vuelve atrás sin que llegue el `pause` | Salta, adelante o atrás, con un fundido corto, y dice otra vez `playing` con el lugar nuevo |
+| La voz se corta | La música sigue 2 s y se pausa con `waiting`. Cuando vuelve, sigue sola. Medio segundo después, si con la voz que llegó junta quedó más de 0,2 s por detrás de su colchón, salta una vez |
 
 `why` tiene aquí estos valores:
 
