@@ -15,6 +15,7 @@ use crate::listen::listen;
 use crate::orders::{Asked, Orders};
 use crate::prepare::prepare;
 use crate::sing::sing;
+use crate::stages::{stage, stage_template};
 
 /// Runs the program with the arguments that follow its name.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
@@ -66,6 +67,14 @@ fn work(args: Vec<OsString>, speaker: &mut Speaker<io::Stdout>) -> Result<(), Fa
         }
         Args::Character(args) => {
             character(&args, speaker)?;
+            speaker.say(&Event::Done { ended: None })
+        }
+        Args::StageTemplate(out) => {
+            stage_template(&out, speaker)?;
+            speaker.say(&Event::Done { ended: None })
+        }
+        Args::Stage(args) => {
+            stage(&args, speaker)?;
             speaker.say(&Event::Done { ended: None })
         }
     }

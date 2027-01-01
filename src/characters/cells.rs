@@ -3,6 +3,8 @@
 
 use serde::Serialize;
 
+use crate::drawings::pixels::Area;
+
 pub const WIDTH: usize = 2048;
 pub const HEIGHT: usize = 1280;
 
@@ -23,15 +25,6 @@ pub enum Piece {
     LegR,
 }
 
-/// Some pixels of a picture.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Area {
-    pub x: usize,
-    pub y: usize,
-    pub w: usize,
-    pub h: usize,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
     pub x: f64,
@@ -46,18 +39,6 @@ pub struct Cell {
 }
 
 impl Area {
-    pub const fn new(x: usize, y: usize, w: usize, h: usize) -> Self {
-        Self { x, y, w, h }
-    }
-
-    /// Whether this one, that is inside the other, gets to its border.
-    pub fn touches(self, around: Self) -> bool {
-        self.x == around.x
-            || self.y == around.y
-            || self.x + self.w == around.x + around.w
-            || self.y + self.h == around.y + around.h
-    }
-
     pub fn has(self, point: Point) -> bool {
         let within = |at: f64, from: usize, long: usize| {
             let from = from as f64;

@@ -1,7 +1,5 @@
 //! Where each piece goes in the new sheet, so that it is as small as it can be.
 
-/// The longest side of the new sheet.
-pub const MOST: usize = 1024;
 /// Between two pieces, so that none shows a line of the one next to it when it is turned.
 const GAP: usize = 2;
 
@@ -13,15 +11,13 @@ pub struct Packed {
     pub corners: Vec<(usize, usize)>,
 }
 
-/// Puts pieces, each with its width and its height, in rows. It tries every width, and the smallest
-/// sheet wins. If all of them are even, so are their corners.
-///
-/// Eight pieces of the size of their cells always fit: a row has three of them at least, so there
-/// are three rows at most, and each one is 320 high at most.
-pub fn pack(sizes: &[(usize, usize)]) -> Option<Packed> {
+/// Puts pieces, each with its width and its height, in rows. It tries every width up to the longest
+/// side that the sheet can have, and the smallest one wins. If all of them are even, so are their
+/// corners.
+pub fn pack(sizes: &[(usize, usize)], most: usize) -> Option<Packed> {
     let widest = sizes.iter().map(|(w, _)| *w).max()?;
-    let all = (widest..=MOST).step_by(GAP).map(|w| rows(sizes, w));
-    all.filter(|packed| packed.w <= MOST && packed.h <= MOST)
+    let all = (widest..=most).step_by(GAP).map(|w| rows(sizes, w));
+    all.filter(|packed| packed.w <= most && packed.h <= most)
         .min_by_key(|packed| packed.w * packed.h)
 }
 
@@ -62,8 +58,10 @@ mod tests {
     use super::*;
     use crate::characters::cells::Piece;
 
+    const MOST: usize = 1024;
+
     fn check(sizes: &[(usize, usize)]) -> Packed {
-        let packed = pack(sizes).unwrap_or_else(|| panic!("{sizes:?}"));
+        let packed = pack(sizes, MOST).unwrap_or_else(|| panic!("{sizes:?}"));
         assert!(packed.w <= MOST && packed.h <= MOST, "{sizes:?}");
         let areas: Vec<_> = packed.corners.iter().zip(sizes).collect();
         for (i, ((x, y), (w, h))) in areas.iter().enumerate() {
@@ -109,7 +107,7 @@ mod tests {
         let packed = check(&[(100, 200), (50, 200)]);
         assert_eq!((packed.w, packed.h), (152, 200));
         assert_eq!(check(&[(6, 4)]).corners, [(0, 0)]);
-        assert_eq!(pack(&[]), None);
-        assert_eq!(pack(&[(MOST + 2, 2)]), None);
+        assert_eq!(pack(&[], MOST), None);
+        assert_eq!(pack(&[(MOST + 2, 2)], MOST), None);
     }
 }

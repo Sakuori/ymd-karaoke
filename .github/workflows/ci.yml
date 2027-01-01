@@ -96,7 +96,7 @@ jobs:
             YMD_KARAOKE_BIN=$PWD/unpacked/ymd-karaoke
           fi
           export YMD_KARAOKE_BIN
-          sing=(cargo test --locked --offline --release --target "$TARGET" --test cli --test characters --test key --test room)
+          sing=(cargo test --locked --offline --release --target "$TARGET" --test cli --test characters --test key --test room --test stages)
           if [[ $RUNNER_OS == Linux ]]; then
             # Without a network: not even this machine's own.
             # Since 24.04, Ubuntu only lets the programs it knows do this, or root.

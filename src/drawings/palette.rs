@@ -4,7 +4,7 @@
 //! that changes the most in it, and then each group takes the ones that are nearer to it than to
 //! the others.
 
-use crate::characters::pixels::Pixel;
+use crate::drawings::pixels::Pixel;
 
 /// More pixels than these would not change the colors that are chosen.
 const LOOKED: usize = 1 << 16;
