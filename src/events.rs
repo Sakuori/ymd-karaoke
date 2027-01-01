@@ -4,9 +4,9 @@ use std::io::{self, Write};
 
 use serde::{Serialize, Serializer};
 
-use crate::characters::cells::Piece;
 use crate::devices::Device;
 use crate::packets::Packet;
+use crate::{characters, stages};
 
 pub const PROTOCOL: u32 = 1;
 
@@ -82,7 +82,7 @@ pub enum Why {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Told {
     pub kind: Kind,
-    /// Only for a character.
+    /// Only for what somebody painted.
     #[serde(flatten)]
     pub flaw: Option<Flaw>,
     /// For a report, in English. Never a path nor the name of a device.
@@ -98,11 +98,28 @@ impl Told {
         }
     }
 
-    pub fn character(why: Fault, piece: Option<Piece>, detail: impl Into<String>) -> Self {
+    /// Of something that somebody painted.
+    pub fn drawing(kind: Kind, why: Fault, piece: Option<Part>, detail: impl Into<String>) -> Self {
         Self {
             flaw: Some(Flaw { why, piece }),
-            ..Self::new(Kind::Character, detail)
+            ..Self::new(kind, detail)
         }
+    }
+
+    pub fn character(
+        why: Fault,
+        piece: Option<characters::cells::Piece>,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self::drawing(Kind::Character, why, piece.map(Part::Character), detail)
+    }
+
+    pub fn stage(
+        why: Fault,
+        piece: Option<stages::cells::Piece>,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self::drawing(Kind::Stage, why, piece.map(Part::Stage), detail)
     }
 
     /// What the system says of a file is in the language of the person, so only its kind goes.
@@ -135,14 +152,23 @@ pub enum Kind {
     Internal,
     /// The one that somebody painted.
     Character,
+    Stage,
 }
 
-/// What is wrong with a character, and in which piece if it is in one.
+/// What is wrong with a drawing, and in which piece if it is in one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Flaw {
     pub why: Fault,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub piece: Option<Piece>,
+    pub piece: Option<Part>,
+}
+
+/// A piece of a drawing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Part {
+    Character(characters::cells::Piece),
+    Stage(stages::cells::Piece),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -157,6 +183,9 @@ pub enum Fault {
     Empty,
     /// What is painted gets to the border of its cell.
     Edge,
+    /// What is painted does not get to a border where it has to, or something can be seen behind
+    /// what has to cover it.
+    Gap,
     /// Something is painted where there is no cell.
     Outside,
     Data,
@@ -224,7 +253,10 @@ mod tests {
             default: true,
         };
         let told = Told::new(Kind::Song, "lost");
-        let edge = Told::character(Fault::Edge, Some(Piece::ForeR), "cut");
+        let arm = characters::cells::Piece::ForeR;
+        let edge = Told::character(Fault::Edge, Some(arm), "cut");
+        let lamp = stages::cells::Piece::LampA;
+        let gap = Told::stage(Fault::Gap, Some(lamp), "short");
         let missing = Told::character(Fault::Missing, None, "lost");
         let ready = |ms, total| Event::Ready {
             protocol: PROTOCOL,
@@ -271,6 +303,7 @@ mod tests {
             Event::Error(&told),
             Event::Error(&edge),
             Event::Error(&missing),
+            Event::Error(&gap),
         ] {
             speaker.say(&event).unwrap();
         }
@@ -297,6 +330,7 @@ mod tests {
                 r#"{"type":"error","kind":"song","detail":"lost"}"#,
                 r#"{"type":"error","kind":"character","why":"edge","piece":"foreR","detail":"cut"}"#,
                 r#"{"type":"error","kind":"character","why":"missing","detail":"lost"}"#,
+                r#"{"type":"error","kind":"stage","why":"gap","piece":"lampA","detail":"short"}"#,
             ]
         );
     }

@@ -1,8 +1,8 @@
 //! Cuts a painted sheet: finds the piece of each cell, halves it, and puts all of them together.
 
-use crate::characters::cells::{Area, NOWHERE, Piece, Point};
-use crate::characters::pack::pack;
-use crate::characters::pixels::Picture;
+use crate::characters::cells::{NOWHERE, Piece, Point};
+use crate::drawings::pack::pack;
+use crate::drawings::pixels::{Area, Picture};
 use crate::events::{Fault, Kind, Told};
 
 /// A piece in the new sheet.
@@ -19,6 +19,10 @@ pub struct Place {
 /// How much a piece can move in the sheet so that it is cut at a whole pixel of both the new sheet
 /// and the small one, that is a half of it.
 const STEP: usize = 4;
+
+/// The longest side of the new sheet. Eight pieces of the size of their cells always fit: a row has
+/// three of them at least, so there are three rows at most, and each one is 320 high at most.
+const MOST: usize = 1024;
 
 /// The new sheet and where each one of the eight pieces is in it.
 pub fn cut(sheet: &Picture) -> Result<(Picture, Vec<Place>), Told> {
@@ -47,7 +51,8 @@ pub fn cut(sheet: &Picture) -> Result<(Picture, Vec<Place>), Told> {
         .iter()
         .map(|(_, area)| (area.w / 2, area.h / 2))
         .collect();
-    let packed = pack(&sizes).ok_or_else(|| Told::new(Kind::Internal, "the pieces do not fit"))?;
+    let packed =
+        pack(&sizes, MOST).ok_or_else(|| Told::new(Kind::Internal, "the pieces do not fit"))?;
     let mut new = Picture::blank(packed.w, packed.h);
     let mut places = Vec::new();
     for ((piece, area), (x, y)) in found.into_iter().zip(packed.corners) {
@@ -93,6 +98,7 @@ fn wider(area: Area) -> Area {
 mod tests {
     use super::*;
     use crate::characters::cells::{HEIGHT, WIDTH};
+    use crate::events::Part;
 
     /// Each piece is a box around its joint, of a color of its own and with sides that are not even.
     fn painted(but: &[Piece]) -> Picture {
@@ -124,7 +130,7 @@ mod tests {
         sheet.put(&box_of, area.x, area.y);
     }
 
-    fn fault(sheet: &Picture) -> (Fault, Option<Piece>) {
+    fn fault(sheet: &Picture) -> (Fault, Option<Part>) {
         let flaw = cut(sheet).unwrap_err().flaw.unwrap();
         (flaw.why, flaw.piece)
     }
@@ -188,10 +194,16 @@ mod tests {
             .into_iter()
             .filter(|piece| piece.twin().is_none())
         {
-            assert_eq!(fault(&painted(&[piece])), (Fault::Empty, Some(piece)));
+            assert_eq!(
+                fault(&painted(&[piece])),
+                (Fault::Empty, Some(Part::Character(piece)))
+            );
         }
         let empty = Picture::blank(WIDTH, HEIGHT);
-        assert_eq!(fault(&empty), (Fault::Empty, Some(Piece::Head)));
+        assert_eq!(
+            fault(&empty),
+            (Fault::Empty, Some(Part::Character(Piece::Head)))
+        );
     }
 
     #[test]
@@ -207,7 +219,7 @@ mod tests {
             ] {
                 let mut sheet = painted(&[]);
                 paint(&mut sheet, spot, color(1));
-                assert_eq!(fault(&sheet), (Fault::Edge, Some(piece)));
+                assert_eq!(fault(&sheet), (Fault::Edge, Some(Part::Character(piece))));
             }
             // A pixel less, and it is whole.
             let mut sheet = painted(&[]);

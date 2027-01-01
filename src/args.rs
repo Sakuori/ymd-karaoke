@@ -17,7 +17,12 @@ pub enum Args {
     Devices,
     /// The folder for what is needed to paint a character.
     Template(PathBuf),
-    Character(Character),
+    Character(Folders),
+    /// The folder for what is needed to paint a stage.
+    StageTemplate(PathBuf),
+    Stage(Folders),
+    /// The folder for the drawings that come with Karaoke.
+    Art(PathBuf),
 }
 
 #[derive(Debug, PartialEq)]
@@ -66,10 +71,10 @@ pub struct Delay {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Character {
-    /// The folder where somebody painted it.
+pub struct Folders {
+    /// The one where somebody painted.
     pub drawn: PathBuf,
-    /// The folder for what it leaves.
+    /// The one for what is left.
     pub out: PathBuf,
 }
 
@@ -150,6 +155,13 @@ impl Given {
 
     fn key(&mut self, name: &str) -> Result<Key, String> {
         Key::try_from(self.number(name, 0_i64)?).map_err(|_| format!("{name} goes from -6 to 6"))
+    }
+
+    fn folders(&mut self) -> Result<Folders, String> {
+        Ok(Folders {
+            drawn: self.path("--in")?,
+            out: self.path("--out")?,
+        })
     }
 
     fn turned(&mut self, name: &str) -> Result<Option<bool>, String> {
@@ -236,10 +248,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
         }),
         Some("devices") => Args::Devices,
         Some("template") => Args::Template(given.path("--out")?),
-        Some("character") => Args::Character(Character {
-            drawn: given.path("--in")?,
-            out: given.path("--out")?,
-        }),
+        Some("character") => Args::Character(given.folders()?),
+        Some("stage-template") => Args::StageTemplate(given.path("--out")?),
+        Some("stage") => Args::Stage(given.folders()?),
+        Some("art") => Args::Art(given.path("--out")?),
         _ => return Err("the first word is not known".into()),
     };
     if !given.values.is_empty() {
@@ -336,7 +348,18 @@ mod tests {
         );
         assert_eq!(
             read("character --protocol 1 --in i --out o").unwrap(),
-            Args::Character(Character {
+            Args::Character(Folders {
+                drawn: "i".into(),
+                out: "o".into(),
+            })
+        );
+        assert_eq!(
+            read("stage-template --protocol 1 --out o").unwrap(),
+            Args::StageTemplate("o".into())
+        );
+        assert_eq!(
+            read("stage --protocol 1 --in i --out o").unwrap(),
+            Args::Stage(Folders {
                 drawn: "i".into(),
                 out: "o".into(),
             })
@@ -388,6 +411,12 @@ mod tests {
             ("template --protocol 1", "--out is missing"),
             ("template --protocol 1 --in i --out o", "unknown argument"),
             ("character --protocol 1 --out o", "--in is missing"),
+            ("stage-template --protocol 1", "--out is missing"),
+            ("stage --protocol 1 --in i", "--out is missing"),
+            (
+                "stage --protocol 1 --in i --out o --x y",
+                "unknown argument",
+            ),
         ] {
             let error = read(line).unwrap_err();
             assert!(error.contains(why), "{line}: {error}");

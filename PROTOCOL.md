@@ -12,6 +12,9 @@ Lo que ymd y `ymd-karaoke` se dicen. El programa hace una sola cosa por ejecuci�
 | `devices` | Dice qué micrófonos y salidas hay |
 | `template` | Deja lo necesario para dibujar un personaje |
 | `character` | Revisa un personaje dibujado y deja lo que ymd enseña |
+| `stage-template` | Deja lo necesario para dibujar un escenario |
+| `stage` | Revisa un escenario dibujado y deja lo que ymd enseña |
+| `art` | Deja los dibujos que vienen con Karaoke: tres escenarios y dos personajes |
 
 `ymd-karaoke --version` escribe `ymd-karaoke` y la versión. Todas las demás ejecuciones llevan `--protocol 1`.
 
@@ -418,6 +421,115 @@ Dice solo lo primero que encuentra: mira los archivos, luego los datos y al fina
 | `edge` | Lo pintado toca el borde de su casilla, así que saldría cortado. Trae `piece` |
 | `outside` | Hay algo pintado donde no hay casilla |
 
+## `stage-template`
+
+```
+ymd-karaoke stage-template --protocol 1 --out carpeta
+```
+
+Como `template`, pero para un escenario. Deja `sheet.png`, de 2560×1600 y transparente, `guide.png`, con las casillas y un ejemplo en gris, y `stage.json`, con el nombre y el autor vacíos.
+
+### La hoja del escenario
+
+| Pieza | Casilla (x, y, ancho, alto) | La pintura llega a | Qué es |
+|---|---|---|---|
+| `sky` | 0, 0, 1600, 900 | Toda la casilla | El fondo |
+| `curtain` | 1600, 0, 720, 900 | Toda la casilla | La mitad izquierda del telón. Su borde derecho es el centro |
+| `side` | 0, 900, 160, 700 | Izquierda y abajo | La columna de la izquierda |
+| `valance` | 1200, 1300, 400, 300 | Izquierda, arriba y derecha | La cenefa. Se repite: el final sigue en el principio |
+| `floor` | 1600, 1300, 400, 300 | Izquierda, abajo y derecha | El suelo. Se repite |
+| `bloom` | 160, 900, 1040, 700 | Izquierda y abajo | La mitad izquierda de lo que sube cuando florece |
+| `branch` | 1200, 900, 800, 400 | Ningún borde | La rama que entra por la izquierda |
+| `lampA` | 2320, 0, 240, 450 | Ningún borde | Un farol. Cuelga del centro de su borde de arriba |
+| `lampB` | 2320, 450, 240, 450 | Ningún borde | El otro |
+| `petalA` | 2000, 900, 280, 350 | Ningún borde | Lo que cae cuando florece |
+| `petalB` | 2280, 900, 280, 350 | Ningún borde | Lo otro que cae |
+
+Las once son obligatorias. En 2000, 1250, 560, 350 no se pinta nada.
+
+- **Llegar a un borde** es tener pintura en alguno de sus últimos 4 píxeles. `side` y `bloom` pueden llegar también a los otros dos, `valance` al de abajo y `floor` al de arriba.
+- Las que no llegan a ningún borde no pueden tener pintura en esos 4 píxeles de ninguno.
+- `sky` y `curtain` no dejan ver nada detrás: todos sus píxeles tienen un 98 % de opacidad (250 de 255) o más. Salen opacos del todo.
+
+### `stage.json` de quien dibuja
+
+```json
+{ "version": 1, "name": "Arrecife", "author": "Ana", "license": "CC-BY-4.0" }
+```
+
+Todo es obligatorio, y un campo que no está aquí se rechaza. Cada uno admite lo mismo que en `character.json`.
+
+## `stage`
+
+```
+ymd-karaoke stage --protocol 1 --in carpeta --out carpeta
+```
+
+Los argumentos y el final son los de `character`. De la carpeta de quien dibuja solo se leen `stage.json` y `sheet.png`.
+
+| Archivo | Qué es |
+|---|---|
+| `sheet.png` | Las once piezas juntas, en 2048×2048 como mucho, con 256 colores y 1 000 000 bytes como mucho. Unos 420 KB |
+| `small.png` | `sheet.png` justo a la mitad, con 128 colores y 100 000 bytes como mucho. Unos 80 KB |
+| `stage.json` | Lo que dice quien dibuja y dónde está cada pieza en `sheet.png` |
+
+Si con esos colores pesa más, lleva menos. Hasta una hoja llena de ruido cabe.
+
+```json
+{
+  "name": "Arrecife", "author": "Ana", "license": "CC-BY-4.0",
+  "pieces": {
+    "sky": { "x": 0, "y": 0, "w": 1060, "h": 596 },
+    "curtain": { "x": 1062, "y": 0, "w": 432, "h": 540 }
+  }
+}
+```
+
+`pieces` trae siempre las once, en el orden de la tabla. Toda medida es par, también las de la hoja, así que en `small.png` todo está a la mitad exacta.
+
+| Pieza | Cuánto mide en `sheet.png` |
+|---|---|
+| `sky` | 1060×596 |
+| `curtain` | 432×540 |
+| `side` | 80×350, toda su casilla |
+| `bloom` | 520 de ancho. Por arriba, hasta donde hay pintura |
+| `valance` | 200 de ancho. Por abajo, hasta donde hay pintura |
+| `floor` | 200 de ancho. Por arriba, hasta donde hay pintura |
+| Las demás | La mitad de lo pintado |
+
+El PNG que se admite es el de `character`, con otras medidas: 2560×1600 justos y 8 MB como mucho (8 388 608 bytes). El peor tarda alrededor de 2 s y usa unos 50 MB.
+
+Lo que puede estar mal se dice igual, con `"kind":"stage"`:
+
+```json
+{"type":"error","kind":"stage","why":"gap","piece":"sky","detail":"something of the cell is clear"}
+```
+
+`missing`, `size`, `data`, `text`, `format`, `empty`, `edge` y `outside` son los de `character`. No hay `point`, y hay uno nuevo:
+
+| `why` | Qué pasa |
+|---|---|
+| `gap` | La pintura no llega a un borde al que tiene que llegar, o se ve algo detrás de `sky` o de `curtain`. Trae `piece` |
+
+El programa no mira si el final de `valance` y de `floor` sigue en su principio.
+
+## `art`
+
+```
+ymd-karaoke art --protocol 1 --out carpeta
+```
+
+Deja en la carpeta, que ya existe, los once dibujos que vienen con Karaoke. Son WebP, y juntos pesan 241 KB. Así quien no canta no los descarga con ymd.
+
+| Archivos | Qué son |
+|---|---|
+| `theater-sky.webp`, `theater-drape.webp`, `theater-props.webp` | El teatro de papel: el fondo, medio telón y las demás piezas |
+| `patio-sky.webp`, `patio-drape.webp`, `patio-props.webp` | El patio nocturno |
+| `terrace-sky.webp`, `terrace-drape.webp`, `terrace-props.webp` | La terraza de piedra |
+| `kiri.webp`, `amate.webp` | Los dos personajes |
+
+Dónde está cada pieza lo sabe ymd. Si se cambia uno de estos dibujos, cambia la versión del programa, y ymd pide esa. Si alguno ya está en la carpeta, no escribe ninguno y responde `disk`.
+
 ## Errores
 
 ```json
@@ -437,6 +549,7 @@ Dice solo lo primero que encuentra: mira los archivos, luego los datos y al fina
 | `silence` | Pasó el tiempo del latido sin órdenes | Nada: ymd no estaba |
 | `memory`, `disk` | No alcanzó la memoria o el disco | Liberar espacio |
 | `character` | `character` no admite el personaje. Trae `why` y a veces `piece`: están en su apartado | Decir qué pieza es y cómo arreglarla |
+| `stage` | `stage` no admite el escenario. Trae lo mismo | Lo mismo |
 | `internal` | Un fallo del programa, o una orden o un argumento que no entiende | Reportarlo |
 
 ## Para probar sin sonido

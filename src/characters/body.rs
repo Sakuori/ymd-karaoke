@@ -9,6 +9,7 @@ use serde::{Serialize, Serializer};
 use crate::characters::cells::{Piece, Point};
 use crate::characters::data::{Color, Data, Face, Joints};
 use crate::characters::pieces::Place;
+use crate::drawings::data::by_name;
 use crate::events::{Fault, Told};
 
 /// How tall one is, as those that come with ymd.
@@ -237,10 +238,6 @@ fn shape(place: &Place) -> Shape {
     }
 }
 
-fn by_name<S: Serializer>(pieces: &[(Piece, Shape)], serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.collect_map(pieces.iter().map(|(piece, shape)| (piece, shape)))
-}
-
 /// Two decimals are enough, and a whole number goes without them.
 fn short<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
     let value = (value * 100.0).round() / 100.0;
@@ -255,8 +252,9 @@ fn short<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::characters::cells::Area;
     use crate::characters::data;
+    use crate::drawings::pixels::Area;
+    use crate::events::Part;
     use serde_json::{Value, json};
 
     fn data(points: Value) -> Data {
@@ -335,7 +333,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 (flaw.why, flaw.piece),
-                (Fault::Point, Some(piece)),
+                (Fault::Point, Some(Part::Character(piece))),
                 "{points}"
             );
         }

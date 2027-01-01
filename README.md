@@ -66,7 +66,7 @@ ymd-karaoke sing --protocol 1 --song song
 {"type":"paused","ms":4210,"why":"asked"}
 ```
 
-There are four more words for the sound: `hear` to play the song with the voice of who sings it in another computer, `listen` to try a microphone, `delay` to find out how late a voice comes, and `devices`. And two for the characters that people draw to sing with: `template` leaves a sheet to paint on, and `character` checks a painted one and writes it again from its pixels. [PROTOCOL.md](PROTOCOL.md) (in Spanish) describes every argument, order, message and error.
+There are four more words for the sound: `hear` to play the song with the voice of who sings it in another computer, `listen` to try a microphone, `delay` to find out how late a voice comes, and `devices`. And four for what people draw: `template` leaves a sheet to paint a character on, and `character` checks a painted one and writes it again from its pixels. `stage-template` and `stage` do the same with the place where they sing. `art` leaves the stages and the characters that come with Karaoke. [PROTOCOL.md](PROTOCOL.md) (in Spanish) describes every argument, order, message and error.
 
 ## Download
 
@@ -91,7 +91,7 @@ cargo build --release
 | [cpal](https://github.com/RustAudio/cpal)             | The microphone and the output                    | Apache-2.0        |
 | [ropus](https://github.com/0x4D44/ropus)           | Opus, in Rust                                    | BSD-3-Clause      |
 | [ogg](https://github.com/RustAudio/ogg)               | The file that holds it                           | BSD-3-Clause      |
-| [png](https://github.com/image-rs/image-png)          | The drawings of the characters                   | MIT or Apache-2.0 |
+| [png](https://github.com/image-rs/image-png)          | What people draw                                 | MIT or Apache-2.0 |
 | [rtrb](https://github.com/mgeier/rtrb)                | Hands the sound over without making a device wait | MIT or Apache-2.0 |
 | [serde](https://serde.rs/), `serde_json`              | The messages                                     | MIT or Apache-2.0 |
 

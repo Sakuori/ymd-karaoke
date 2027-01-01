@@ -8,26 +8,14 @@ use png::{
     Filter, Limits, StreamingDecoder, Transformations, UnfilterRegion,
 };
 
-use crate::characters::cells::{HEIGHT, WIDTH};
-use crate::characters::palette::Reduced;
-use crate::characters::pixels::Picture;
+use crate::drawings::Canvas;
+use crate::drawings::palette::Reduced;
+use crate::drawings::pixels::Picture;
 use crate::events::{Fault, Kind, Told};
-
-/// Bytes of the largest file that is read.
-pub const HEAVIEST: u64 = 4 * 1024 * 1024;
 
 const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// Bytes that the library can take for itself. It needs a line of the sheet, and little more.
 const LIMITS: Limits = Limits { bytes: 1024 * 1024 };
-
-fn format(detail: impl Into<String>) -> Told {
-    Told::character(Fault::Format, None, detail)
-}
-
-/// What the library says never has a path nor a text of the file.
-fn unread(error: DecodingError) -> Told {
-    format(error.to_string())
-}
 
 /// A part of a PNG.
 struct Chunk<'a> {
@@ -56,7 +44,8 @@ struct Checked {
 }
 
 /// Looks at a file without opening the picture.
-fn check(file: &[u8]) -> Result<Checked, Told> {
+fn check(canvas: &Canvas, file: &[u8]) -> Result<Checked, Told> {
+    let format = |detail| canvas.wrong(Fault::Format, detail);
     let signed = file.strip_prefix(SIGNATURE);
     let mut rest = signed.ok_or_else(|| format("it is not a PNG"))?;
     let first = next(&mut rest).filter(|chunk| &chunk.name == b"IHDR");
@@ -64,9 +53,11 @@ fn check(file: &[u8]) -> Result<Checked, Told> {
     let Ok([sides @ .., depth, color, _, _, interlaced]) = <[u8; 13]>::try_from(first.body) else {
         return Err(format("its header is not one"));
     };
-    let [wide, high] = [WIDTH, HEIGHT].map(|side| u32::try_from(side).unwrap_or(0).to_be_bytes());
+    let [wide, high] =
+        [canvas.w, canvas.h].map(|side| u32::try_from(side).unwrap_or(0).to_be_bytes());
     if sides != *[wide, high].as_flattened() {
-        return Err(Told::character(Fault::Size, None, "it is not 2048×1280"));
+        let why = format!("it is not {}×{}", canvas.w, canvas.h);
+        return Err(canvas.wrong(Fault::Size, why));
     }
     if depth != 8 {
         return Err(format("it does not have 8 bits for each color"));
@@ -106,11 +97,11 @@ fn check(file: &[u8]) -> Result<Checked, Told> {
         return Err(format("nothing of it can be clear"));
     }
     let long = if interlaced == 0 {
-        lines(WIDTH, HEIGHT, values)
+        lines(canvas.w, canvas.h, values)
     } else {
         // Of each 8×8 pixels, those that are in each one of its seven pictures.
         let parts = [(1, 1), (1, 1), (2, 1), (2, 2), (4, 2), (4, 4), (8, 4)];
-        let parts = parts.map(|(w, h)| lines(WIDTH / 8 * w, HEIGHT / 8 * h, values));
+        let parts = parts.map(|(w, h)| lines(canvas.w / 8 * w, canvas.h / 8 * h, values));
         parts.into_iter().sum()
     };
     Ok(Checked { png, long })
@@ -140,8 +131,11 @@ fn is_whole(sheet: &Checked) -> Result<bool, DecodingError> {
 }
 
 /// Opens the sheet of somebody.
-pub fn read(file: Vec<u8>) -> Result<Picture, Told> {
-    let sheet = check(&file)?;
+pub fn read(canvas: &Canvas, file: Vec<u8>) -> Result<Picture, Told> {
+    let format = |detail: &str| canvas.wrong(Fault::Format, detail);
+    // What the library says never has a path nor a text of the file.
+    let unread = |error: DecodingError| format(&error.to_string());
+    let sheet = check(canvas, &file)?;
     drop(file);
     if !is_whole(&sheet).map_err(unread)? {
         return Err(format("the picture is not as long as it says"));
@@ -154,12 +148,12 @@ pub fn read(file: Vec<u8>) -> Result<Picture, Told> {
     let picture = match read.color_type {
         ColorType::Rgba => {
             let pixels = bytes.as_chunks().0.iter().copied();
-            Picture::new(WIDTH, HEIGHT, pixels)
+            Picture::new(canvas.w, canvas.h, pixels)
         }
         ColorType::GrayscaleAlpha => {
             let pixels = bytes.as_chunks().0.iter();
             let pixels = pixels.map(|[gray, opaque]| [*gray, *gray, *gray, *opaque]);
-            Picture::new(WIDTH, HEIGHT, pixels)
+            Picture::new(canvas.w, canvas.h, pixels)
         }
         _ => return Err(format("its colors are of another kind")),
     };
@@ -213,7 +207,16 @@ fn encode<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::characters::pixels::Pixel;
+    use crate::drawings::pixels::Pixel;
+
+    const WIDTH: usize = 2048;
+    const HEIGHT: usize = 1280;
+    const CANVAS: Canvas = Canvas {
+        kind: Kind::Character,
+        w: WIDTH,
+        h: HEIGHT,
+        heaviest: 0,
+    };
 
     const HEADER: [u8; 5] = [8, 6, 0, 0, 0];
 
@@ -310,7 +313,7 @@ mod tests {
         let save = |kind: u8, before: &[Vec<u8>], lines: &[u8]| {
             let first = header(2048, 1280, [8, kind, 0, 0, 0]);
             let last = [chunk(b"IDAT", &stored(lines)), chunk(b"IEND", b"")];
-            read(file(&[&[first], before, &last].concat())).unwrap()
+            read(&CANVAS, file(&[&[first], before, &last].concat())).unwrap()
         };
         assert!(save(6, &[], &lines_of(color)) == whole);
         assert!(save(4, &[], &lines_of(gray)) == of_gray);
@@ -348,7 +351,7 @@ mod tests {
         }
         let first = header(2048, 1280, [8, 6, 0, 0, 1]);
         let last = [chunk(b"IDAT", &stored(&lines)), chunk(b"IEND", b"")];
-        let interlaced = read(file(&[&[first], &last[..]].concat())).unwrap();
+        let interlaced = read(&CANVAS, file(&[&[first], &last[..]].concat())).unwrap();
         assert!(interlaced == whole);
     }
 
@@ -362,13 +365,13 @@ mod tests {
         let around = |before: &[u8], after: &[u8]| {
             [&good[..at], before, body, after, end.as_slice()].concat()
         };
-        assert!(read(around(b"", b"")).is_ok());
+        assert!(read(&CANVAS, around(b"", b"")).is_ok());
         let with = |rest: [u8; 5]| [&file(&[header(2048, 1280, rest)]), &good[at..]].concat();
         let sized = |w, h| [&file(&[header(w, h, HEADER)]), &good[at..]].concat();
         let lines = lines_of(|_, _| [0; 4]);
         let long = |lines: &[u8]| {
             let picture = chunk(b"IDAT", &stored(lines));
-            read(file(&[first.clone(), picture, end.clone()]))
+            read(&CANVAS, file(&[first.clone(), picture, end.clone()]))
         };
         assert!(long(&lines).is_ok());
         let mut damaged = good.clone();
@@ -407,7 +410,7 @@ mod tests {
             ("after", [&good, &b"PK"[..]].concat(), Fault::Format),
             ("two", [&good, &good[..]].concat(), Fault::Format),
         ] {
-            let told = read(file).unwrap_err();
+            let told = read(&CANVAS, file).unwrap_err();
             assert_eq!(told.flaw.map(|flaw| flaw.why), Some(why), "{what}");
         }
         // The three kinds that can have nothing clear when they do not say what is.
@@ -416,7 +419,7 @@ mod tests {
             let lines = vec![0; (WIDTH * values + 1) * HEIGHT];
             let first = file(&[header(2048, 1280, [8, kind, 0, 0, 0])]);
             let picture = chunk(b"IDAT", &stored(&lines));
-            let told = read([&first, before, &picture, &end].concat()).unwrap_err();
+            let told = read(&CANVAS, [&first, before, &picture, &end].concat()).unwrap_err();
             assert_eq!(told.detail, "nothing of it can be clear");
         }
         let line = 1 + WIDTH * 4;
@@ -440,7 +443,7 @@ mod tests {
         let file = write(&picture).unwrap();
         let names: Vec<_> = parts(&file).into_iter().map(|(name, _)| name).collect();
         assert_eq!(names, [*b"IHDR", *b"IDAT", *b"IEND"]);
-        assert!(read(file).unwrap() == picture);
+        assert!(read(&CANVAS, file).unwrap() == picture);
     }
 
     #[test]
@@ -456,6 +459,6 @@ mod tests {
         assert_eq!(names, [*b"IHDR", *b"PLTE", *b"tRNS", *b"IDAT", *b"IEND"]);
         // What is not said is opaque.
         assert_eq!(parts[2].1, [0, 100]);
-        assert!(read(file).unwrap() == picture);
+        assert!(read(&CANVAS, file).unwrap() == picture);
     }
 }
