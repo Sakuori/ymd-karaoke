@@ -88,8 +88,7 @@ jobs:
       - run: scripts/package.sh "$TARGET"
 
       # Every test, once, and with the program that people get: not with what the build leaves in
-      # `target`. The tests themselves are built with the profile of tests: the one of the package
-      # links all its code again for each file.
+      # `target`.
       - name: Test the package
         run: |
           mkdir unpacked
@@ -101,8 +100,8 @@ jobs:
             YMD_KARAOKE_BIN=$PWD/unpacked/ymd-karaoke
           fi
           export YMD_KARAOKE_BIN
-          cargo test --locked --no-run
-          tests=(cargo test --locked --offline)
+          cargo test --locked --release --target "$TARGET" --no-run
+          tests=(cargo test --locked --offline --release --target "$TARGET")
           if [[ $RUNNER_OS == Linux ]]; then
             # Without a network: not even this machine's own.
             # Since 24.04, Ubuntu only lets the programs it knows do this, or root.
