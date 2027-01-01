@@ -14,7 +14,8 @@
 //!   It has no microphone.
 //! - `score` counts the points. The program does not use it: it belongs to `ymd-core`.
 //! - `characters` checks and cuts what somebody paints to sing with it, and `stages` the place
-//!   where they sing. `drawings` is what both share.
+//!   where they sing. `drawings` is what both share. `included` has the ones that nobody has to
+//!   paint nor download.
 
 pub mod args;
 pub mod arrivals;
@@ -30,6 +31,7 @@ pub mod fft;
 pub mod follow;
 pub mod gate;
 pub mod hear;
+pub mod included;
 pub mod key;
 pub mod leak;
 pub mod limit;

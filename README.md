@@ -66,7 +66,7 @@ ymd-karaoke sing --protocol 1 --song song
 {"type":"paused","ms":4210,"why":"asked"}
 ```
 
-There are four more words for the sound: `hear` to play the song with the voice of who sings it in another computer, `listen` to try a microphone, `delay` to find out how late a voice comes, and `devices`. And four for what people draw: `template` leaves a sheet to paint a character on, and `character` checks a painted one and writes it again from its pixels. `stage-template` and `stage` do the same with the place where they sing. [PROTOCOL.md](PROTOCOL.md) (in Spanish) describes every argument, order, message and error.
+There are four more words for the sound: `hear` to play the song with the voice of who sings it in another computer, `listen` to try a microphone, `delay` to find out how late a voice comes, and `devices`. And four for what people draw: `template` leaves a sheet to paint a character on, and `character` checks a painted one and writes it again from its pixels. `stage-template` and `stage` do the same with the place where they sing. `art` leaves the stages and the characters that come with Karaoke. [PROTOCOL.md](PROTOCOL.md) (in Spanish) describes every argument, order, message and error.
 
 ## Download
 

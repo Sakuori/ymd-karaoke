@@ -14,6 +14,7 @@ Lo que ymd y `ymd-karaoke` se dicen. El programa hace una sola cosa por ejecuci�
 | `character` | Revisa un personaje dibujado y deja lo que ymd enseña |
 | `stage-template` | Deja lo necesario para dibujar un escenario |
 | `stage` | Revisa un escenario dibujado y deja lo que ymd enseña |
+| `art` | Deja los dibujos que vienen con Karaoke: tres escenarios y dos personajes |
 
 `ymd-karaoke --version` escribe `ymd-karaoke` y la versión. Todas las demás ejecuciones llevan `--protocol 1`.
 
@@ -511,6 +512,23 @@ Lo que puede estar mal se dice igual, con `"kind":"stage"`:
 | `gap` | La pintura no llega a un borde al que tiene que llegar, o se ve algo detrás de `sky` o de `curtain`. Trae `piece` |
 
 El programa no mira si el final de `valance` y de `floor` sigue en su principio.
+
+## `art`
+
+```
+ymd-karaoke art --protocol 1 --out carpeta
+```
+
+Deja en la carpeta, que ya existe, los once dibujos que vienen con Karaoke. Son WebP, y juntos pesan 241 KB. Así quien no canta no los descarga con ymd.
+
+| Archivos | Qué son |
+|---|---|
+| `theater-sky.webp`, `theater-drape.webp`, `theater-props.webp` | El teatro de papel: el fondo, medio telón y las demás piezas |
+| `patio-sky.webp`, `patio-drape.webp`, `patio-props.webp` | El patio nocturno |
+| `terrace-sky.webp`, `terrace-drape.webp`, `terrace-props.webp` | La terraza de piedra |
+| `kiri.webp`, `amate.webp` | Los dos personajes |
+
+Dónde está cada pieza lo sabe ymd. Si se cambia uno de estos dibujos, cambia la versión del programa, y ymd pide esa. Si alguno ya está en la carpeta, no escribe ninguno y responde `disk`.
 
 ## Errores
 

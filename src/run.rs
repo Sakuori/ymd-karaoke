@@ -11,6 +11,7 @@ use crate::delay::delay;
 use crate::devices::{Side, list};
 use crate::events::{Event, Failure, Kind, PROTOCOL, Speaker, Told};
 use crate::hear::hear;
+use crate::included::art;
 use crate::listen::listen;
 use crate::orders::{Asked, Orders};
 use crate::prepare::prepare;
@@ -75,6 +76,10 @@ fn work(args: Vec<OsString>, speaker: &mut Speaker<io::Stdout>) -> Result<(), Fa
         }
         Args::Stage(args) => {
             stage(&args, speaker)?;
+            speaker.say(&Event::Done { ended: None })
+        }
+        Args::Art(out) => {
+            art(&out, speaker)?;
             speaker.say(&Event::Done { ended: None })
         }
     }

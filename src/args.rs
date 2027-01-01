@@ -21,6 +21,8 @@ pub enum Args {
     /// The folder for what is needed to paint a stage.
     StageTemplate(PathBuf),
     Stage(Folders),
+    /// The folder for the drawings that come with Karaoke.
+    Art(PathBuf),
 }
 
 #[derive(Debug, PartialEq)]
@@ -249,6 +251,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
         Some("character") => Args::Character(given.folders()?),
         Some("stage-template") => Args::StageTemplate(given.path("--out")?),
         Some("stage") => Args::Stage(given.folders()?),
+        Some("art") => Args::Art(given.path("--out")?),
         _ => return Err("the first word is not known".into()),
     };
     if !given.values.is_empty() {
