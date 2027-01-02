@@ -11,6 +11,8 @@ use crate::args::Sing;
 use crate::clock::{Anchor, Clock, Moment};
 use crate::events::{Kind, Told};
 use crate::gate::Gate;
+use crate::noise::Found;
+use crate::noise::room::Room;
 use crate::packets::{Packet, STEP, TOGETHER};
 use crate::pitch::Reading;
 use crate::resample::Resampler;
@@ -38,6 +40,8 @@ pub struct Shared<'a> {
 
 pub struct Share {
     on: bool,
+    /// Nothing that was caught before this goes out.
+    since: Moment,
     /// Samples in a second of the microphone.
     rate: u32,
     resampler: Resampler<1>,
@@ -47,6 +51,9 @@ pub struct Share {
     /// When each sample was caught. Its places are times of the tape.
     caught: Clock,
     gate: Gate,
+    /// Takes the noise out, if it was asked. Without a microphone it has nothing to do.
+    noise: Option<Room>,
+    open: bool,
     /// It remembers the last sound, so it is made again for each voice that starts from nothing.
     encoder: Option<Encoder>,
     packets: Vec<Packet>,
@@ -56,24 +63,40 @@ impl Share {
     pub fn new(args: &Sing) -> Option<Self> {
         args.share.map(|on| Self {
             on,
+            since: Moment(i64::MIN),
             rate: RATE,
             resampler: Resampler::new(RATE, RATE),
             tape: Vec::new(),
             first: 0,
             caught: Clock::default(),
             gate: Gate::default(),
+            noise: args.clean.then(Room::default),
+            open: false,
             encoder: None,
             packets: Vec::new(),
         })
     }
 
-    /// The song starts from another place, with a microphone of so many samples in a second.
-    pub fn start(&mut self, rate: u32) {
-        self.rate = rate;
+    /// The song starts from another place, with a microphone of so many samples in a second or
+    /// with none.
+    pub fn start(&mut self, rate: Option<u32>) {
+        self.open = rate.is_some();
+        self.rate = rate.unwrap_or(RATE);
         self.tape.clear();
         self.first = 0;
         self.caught = Clock::default();
         self.forget();
+        if let Some(noise) = &mut self.noise {
+            noise.jump(0);
+        }
+    }
+
+    /// The microphone closes, and what it heard is forgotten.
+    pub fn close(&mut self) {
+        self.forget();
+        if let Some(noise) = &mut self.noise {
+            noise.rest();
+        }
     }
 
     /// Nothing of what was heard until now can go out.
@@ -85,20 +108,34 @@ impl Share {
         self.packets.clear();
     }
 
-    pub fn turn(&mut self, on: bool) {
+    /// From a moment on it is shared, or it is not. What the microphone still has of before that
+    /// doesn't count.
+    pub fn turn(&mut self, on: bool, since: Moment) {
         if on != self.on {
             self.on = on;
+            self.since = since;
             self.forget();
+            let end = self.end();
+            if let Some(noise) = &mut self.noise {
+                *noise = Room::default();
+                noise.jump(self.first);
+                noise.starts(end);
+            }
         }
     }
 
     /// Takes the next samples of the microphone, the last of them caught at that moment.
     pub fn hears(&mut self, sound: &[[f32; 1]], end: Moment) {
-        if self.on {
+        let start = end.0.saturating_sub(nanos(sound.len(), self.rate));
+        if self.on && start >= self.since.0 {
             self.resampler.push(sound, &mut self.tape);
         } else {
             let silence = vec![[0.0]; sound.len()];
             self.resampler.push(&silence, &mut self.tape);
+            let end = self.end();
+            if let Some(noise) = &mut self.noise {
+                noise.starts(end);
+            }
         }
         let behind = nanos(self.resampler.behind(), self.rate);
         self.anchor(Moment(end.0.saturating_sub(behind)));
@@ -128,11 +165,28 @@ impl Share {
     }
 
     /// Takes what `leak` left of what was heard at a moment, and whether it knew how much of the
-    /// song arrives.
-    pub fn reads(&mut self, reading: Reading, known: bool, at: Moment) {
-        if let Some(place) = self.caught.place(at).filter(|_| self.on) {
-            self.gate.hears(samples(place), reading, known);
+    /// song arrives. `found` is what there was once the noise was out.
+    pub fn reads(&mut self, reading: Reading, known: bool, found: Option<Found>, at: Moment) {
+        let Some(place) = self.caught.place(at).filter(|_| self.on).map(samples) else {
+            return;
+        };
+        let Some(found) = found else {
+            return self.gate.hears(place, reading, known);
+        };
+        self.gate.finds(place, reading, known, found.voice);
+        if let Some(noise) = &mut self.noise {
+            noise.reads(place, found);
         }
+    }
+
+    /// Takes the first samples of those that wait, without the noise if it was asked.
+    fn take(&mut self, count: usize) -> Vec<[f32; 1]> {
+        let heard = self.on && self.open;
+        let noise = self.noise.as_mut().filter(|_| heard);
+        let clean = noise.map(|noise| noise.clean(&self.tape, count));
+        let taken = self.tape.drain(..count);
+        self.first += count as i64;
+        clean.unwrap_or_else(|| taken.collect())
     }
 
     /// The next of the voice, once there is enough. `clock` is that of the song, and `delay` how
@@ -142,13 +196,12 @@ impl Share {
             let ms = self.place(clock).map(|ms| ms - delay);
             // What was heard before the song sounded is of nobody.
             let Some(ms) = ms.filter(|ms| *ms >= 0) else {
-                self.tape.drain(..STEP);
-                self.first += STEP as i64;
+                self.take(STEP);
                 continue;
             };
-            let mut sound: Vec<[f32; 1]> = self.tape.drain(..LINE).collect();
-            self.gate.pass(self.first, &mut sound);
-            self.first += LINE as i64;
+            let first = self.first;
+            let mut sound = self.take(LINE);
+            self.gate.pass(first, &mut sound);
             self.packets.clear();
             if sound.iter().any(|[sample]| *sample != 0.0) {
                 self.pack(sound.as_flattened())?;
@@ -239,6 +292,7 @@ mod tests {
     /// Somebody who sings a tone in a microphone of 48 kHz, 10 ms each time.
     struct Singer {
         share: Share,
+        clean: bool,
         clock: Clock,
         ms: i64,
     }
@@ -246,8 +300,9 @@ mod tests {
     impl Singer {
         /// The song sounds since the start.
         fn new(line: &str) -> Self {
-            let mut share = Share::new(&sing(line)).unwrap();
-            share.start(RATE);
+            let args = sing(line);
+            let mut share = Share::new(&args).unwrap();
+            share.start(Some(RATE));
             let mut clock = Clock::default();
             clock.anchor(Anchor {
                 place: 0,
@@ -255,6 +310,7 @@ mod tests {
             });
             Self {
                 share,
+                clean: args.clean,
                 clock,
                 ms: 0,
             }
@@ -272,7 +328,12 @@ mod tests {
                 self.ms += 10;
                 self.share.hears(&sound, at(self.ms));
                 if self.ms % 30 == 0 {
-                    self.share.reads(reading, true, at(self.ms - 70));
+                    let sings = reading.note.is_some();
+                    let found = self.clean.then_some(Found {
+                        note: sings,
+                        voice: sings,
+                    });
+                    self.share.reads(reading, true, found, at(self.ms - 70));
                 }
                 while let Some(line) = self.share.next(&self.clock, 0).unwrap() {
                     out.push((line.ms, line.opus.to_vec()));
@@ -347,11 +408,19 @@ mod tests {
 
     #[test]
     fn once_it_is_cut_nothing_of_before_goes_out() {
-        let mut singer = Singer::new("--share 1");
+        cut(Singer::new("--share 1"));
+    }
+
+    #[test]
+    fn without_the_noise_nothing_goes_out_either() {
+        cut(Singer::new("--share 1 --clean 1"));
+    }
+
+    fn cut(mut singer: Singer) {
         let before = singer.sings(220.0, 1050, VOICE);
         assert_eq!(before.last().unwrap().1.len(), 5);
         // 230 ms of voice wait in the tape.
-        singer.share.turn(false);
+        singer.share.turn(false, at(singer.ms));
         assert!(singer.share.tape.iter().all(|sample| *sample == [0.0]));
         let muted = singer.sings(330.0, 1000, VOICE);
         assert_eq!(muted.len(), 10);
@@ -359,7 +428,7 @@ mod tests {
         // The place goes on as if nothing had happened.
         assert_eq!(muted[0].0, before.last().unwrap().0 + 100);
 
-        singer.share.turn(true);
+        singer.share.turn(true, at(singer.ms));
         let after = singer.sings(440.0, 1000, VOICE);
         let sound = heard(&after);
         assert!(tone(&sound, 440.0) > 0.1);
@@ -374,14 +443,56 @@ mod tests {
     }
 
     #[test]
+    fn what_the_microphone_still_has_of_the_cut_does_not_go_out() {
+        let mut singer = Singer::new("--share 0");
+        singer.sings(330.0, 1000, VOICE);
+        singer.share.turn(true, at(singer.ms + 100));
+        let mut after = singer.sings(330.0, 100, VOICE);
+        after.extend(singer.sings(440.0, 1000, VOICE));
+        let sound = heard(&after);
+        assert!(tone(&sound, 440.0) > 0.1);
+        assert!(tone(&sound, 330.0) < 0.003, "{}", tone(&sound, 330.0));
+    }
+
+    #[test]
     fn another_place_of_the_song_starts_from_nothing() {
         let mut singer = Singer::new("--share 1");
         singer.sings(220.0, 1050, VOICE);
-        singer.share.start(RATE);
+        singer.share.start(Some(RATE));
         assert_eq!(singer.share.next(&singer.clock, 0).unwrap(), None);
         let after = singer.sings(440.0, 1000, VOICE);
         assert!(tone(&heard(&after), 220.0) < 0.003);
         assert!((1040..1070).contains(&after[0].0), "{}", after[0].0);
+    }
+
+    #[test]
+    fn the_noise_is_out_and_the_voice_is_not() {
+        const AIR: Reading = Reading {
+            note: None,
+            level: 0.6,
+        };
+        // A machine that hums, for the room. It has no note, so it is learned.
+        let mut singer = Singer::new("--share 1 --clean 1");
+        let alone = singer.sings(4000.0, 2000, AIR);
+        assert!(alone.iter().all(|(_, packets)| packets.is_empty()));
+        // With somebody, it is no longer there.
+        let sung = heard(&singer.sings(4000.0, 1000, VOICE));
+        let left = tone(&sung[24_000..], 4000.0);
+        assert!(left < 0.06, "{left}");
+
+        // It is known after a pause, and not after the voice was cut.
+        singer.share.close();
+        singer.share.start(Some(RATE));
+        let left = tone(&heard(&singer.sings(4000.0, 1000, VOICE)), 4000.0);
+        assert!(left < 0.06, "{left}");
+        singer.share.turn(false, at(singer.ms));
+        singer.share.turn(true, at(singer.ms));
+        let left = tone(&heard(&singer.sings(4000.0, 1000, VOICE)), 4000.0);
+        assert!(left > 0.1, "{left}");
+        // And then as soon as the first time: the silence of the cut is not the room.
+        singer.sings(4000.0, 800, AIR);
+        let left = tone(&heard(&singer.sings(4000.0, 1000, VOICE))[24_000..], 4000.0);
+        assert!(left < 0.06, "{left}");
     }
 
     #[test]

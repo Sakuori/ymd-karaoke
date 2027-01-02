@@ -6,7 +6,11 @@
 
 use std::collections::VecDeque;
 
-use crate::leak::{Bands, Tones};
+use crate::bands::{Bands, Tones};
+use crate::noise::Found;
+use crate::noise::learned::Curve;
+use crate::noise::notes::Notes;
+use crate::noise::sane;
 
 /// The samples in a second that it wants, of a single channel.
 pub const RATE: u32 = 16_000;
@@ -51,6 +55,17 @@ pub fn apart(a: f32, b: f32) -> f32 {
     apart.min(12.0 - apart)
 }
 
+/// What a microphone hears at a moment.
+pub struct Answer<'a> {
+    pub reading: Reading,
+    /// How loud the tones are, with the noise.
+    pub bands: &'a Bands,
+    /// How loud the noise is, as far as it is known.
+    pub noise: &'a Bands,
+    /// Only if the noise is taken out.
+    pub found: Option<Found>,
+}
+
 /// The notes of a microphone, as they come.
 #[derive(Default)]
 pub struct Live {
@@ -60,23 +75,63 @@ pub struct Live {
     last: Vec<Reading>,
     tones: Tones,
     bands: Bands,
+    still: Bands,
+    /// What takes the noise out, if it was asked, and what it found in the last readings.
+    noise: Option<Notes>,
+    found: Found,
 }
 
 impl Live {
+    /// Takes the noise of the room out. It goes on from a curve, if there is one.
+    pub fn clean(curve: Curve) -> Self {
+        Self {
+            noise: Some(Notes::new(curve)),
+            ..Self::default()
+        }
+    }
+
+    /// Forgets all that was heard. What is left is the curve of the noise, if it is taken out.
+    pub fn curve(self) -> Option<Curve> {
+        self.noise.map(Notes::curve)
+    }
+
     /// Takes the next samples. Each answer comes with how many samples ago it was, counted from
-    /// the last one, and with how loud its tones are.
-    pub fn push(&mut self, sound: &[[f32; 1]], mut answer: impl FnMut(Reading, &Bands, usize)) {
-        self.waiting.extend(sound.as_flattened());
+    /// the last one.
+    pub fn push(&mut self, sound: &[[f32; 1]], mut answer: impl FnMut(Answer<'_>, usize)) {
+        let sound = sound.as_flattened().iter().copied();
+        if self.noise.is_some() {
+            self.waiting.extend(sound.map(sane));
+        } else {
+            self.waiting.extend(sound);
+        }
         while self.waiting.len() >= WINDOW {
             let window = self.waiting.make_contiguous();
             if self.last.len() == TOGETHER / 2 {
                 self.bands = self.tones.bands(window);
             }
-            self.last.push(self.yin.read(window));
+            let middle = self.last.len() == TOGETHER / 2;
+            let mut reading = self.yin.read(window);
+            if let Some(noise) = &mut self.noise {
+                let found;
+                (reading, found) = noise.read(window, reading, self.yin.unlike());
+                self.found.note |= found.note;
+                self.found.voice |= found.voice;
+                if middle {
+                    self.still = noise.bands();
+                }
+            }
+            self.last.push(reading);
             if self.last.len() == TOGETHER {
                 // The middle of the middle one.
                 let ago = self.waiting.len() - COMPARED / 2 + (TOGETHER / 2) * LIVE_STEP;
-                answer(together(&self.last), &self.bands, ago);
+                let found = std::mem::take(&mut self.found);
+                let heard = Answer {
+                    reading: together(&self.last),
+                    bands: &self.bands,
+                    noise: &self.still,
+                    found: self.noise.is_some().then_some(found),
+                };
+                answer(heard, ago);
                 self.last.clear();
             }
             self.waiting.drain(..LIVE_STEP);
@@ -176,8 +231,13 @@ impl Yin {
             .map(|(wave, _)| wave)
     }
 
+    /// How unlike itself the sound is at its best, from 0 to 1.
+    pub fn unlike(&self) -> f32 {
+        self.valleys().map(|(_, unlike)| unlike).fold(1.0, f32::min)
+    }
+
     /// Reads the start of a sound.
-    fn read(&mut self, sound: &[f32]) -> Reading {
+    pub fn read(&mut self, sound: &[f32]) -> Reading {
         let level = level(self.listen(sound));
         Reading {
             note: self.wave().map(note),
@@ -270,8 +330,8 @@ mod tests {
         let mut answers = Vec::new();
         for (i, piece) in sound.chunks(100).enumerate() {
             let piece: Vec<[f32; 1]> = piece.iter().map(|s| [*s]).collect();
-            live.push(&piece, |reading, _, ago| {
-                answers.push(((i + 1) * 100 - ago, reading));
+            live.push(&piece, |heard, ago| {
+                answers.push(((i + 1) * 100 - ago, heard.reading));
                 // A twentieth of a second, and what the system takes, are under a tenth.
                 assert!(ago < RATE as usize / 15, "{ago}");
             });

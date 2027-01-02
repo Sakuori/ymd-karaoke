@@ -15,6 +15,7 @@ use crate::events::{Event, Failure, Kind, PROTOCOL, Speaker, Told, Why};
 use crate::key::Key;
 use crate::leak::{Leak, Playing};
 use crate::microphone::{self, Microphone};
+use crate::noise::learned::Curve;
 use crate::orders::{Heard, Order, Orders};
 use crate::output::Target;
 use crate::pitch::Reading;
@@ -22,7 +23,6 @@ use crate::player::{Desk, Player};
 use crate::share::Share;
 use crate::song::Song;
 use crate::sounding::Sounding;
-use crate::tracks::RATE;
 
 /// How long it waits for an order before it looks at the devices, when it plays and when not.
 const TICK: Duration = Duration::from_millis(10);
@@ -50,7 +50,8 @@ pub fn sing(
         desk,
         delay: args.delay,
         key: args.key,
-        leak: Leak::default(),
+        leak: Leak::new(args.clean),
+        noise: args.clean.then(Curve::default),
         share: Share::new(args),
         place: 0,
         on: None,
@@ -95,6 +96,8 @@ struct Stage<'a, W> {
     key: Key,
     /// How much of the song gets to the microphone. It is the same after a pause.
     leak: Leak,
+    /// The noise of the room while the microphone is closed, if it is taken out.
+    noise: Option<Curve>,
     /// The voice for others, if it was asked.
     share: Option<Share>,
     /// Where it goes on from, in milliseconds.
@@ -122,7 +125,9 @@ impl<W: Write> Stage<'_, W> {
             let why = "there is nothing to share without --share";
             Told::new(Kind::Internal, why)
         })?;
-        share.turn(on);
+        // What a microphone that is late gives now was said before.
+        let late = Duration::from_millis(u64::try_from(self.delay).unwrap_or(0));
+        share.turn(on, Moment::now().after(late));
         Ok(())
     }
 
@@ -136,7 +141,11 @@ impl<W: Write> Stage<'_, W> {
         let microphone = if microphone {
             orders.listening(true);
             match Microphone::open(&self.args.microphone) {
-                Ok(microphone) => Some(microphone),
+                // Only now: one that doesn't open would lose what is known of the noise.
+                Ok(microphone) => Some(match self.noise.take() {
+                    Some(noise) => microphone.clean(noise),
+                    None => microphone,
+                }),
                 Err(why) => {
                     orders.listening(false);
                     return self.paused(why);
@@ -166,7 +175,7 @@ impl<W: Write> Stage<'_, W> {
         match self.start()? {
             Ok((sounding, playing)) => {
                 if let Some(share) = &mut self.share {
-                    share.start(microphone.as_ref().map_or(RATE, Microphone::rate));
+                    share.start(microphone.as_ref().map(Microphone::rate));
                 }
                 self.on = Some(On {
                     microphone,
@@ -178,7 +187,7 @@ impl<W: Write> Stage<'_, W> {
                 Ok(())
             }
             Err(why) => {
-                drop(microphone);
+                self.deafen(microphone);
                 orders.listening(false);
                 self.paused(why)
             }
@@ -207,10 +216,21 @@ impl<W: Write> Stage<'_, W> {
         else {
             return false;
         };
-        drop(microphone);
+        self.deafen(microphone);
         orders.listening(false);
         self.silence(sounding);
         true
+    }
+
+    /// Closes the microphone and forgets what it heard, but not what the noise of the room is.
+    fn deafen(&mut self, microphone: Option<Microphone>) {
+        if let Some(microphone) = microphone {
+            self.noise = microphone.close();
+            self.leak.rest();
+            if let Some(share) = &mut self.share {
+                share.close();
+            }
+        }
     }
 
     fn silence(&mut self, sounding: Sounding) {
@@ -295,15 +315,15 @@ impl<W: Write> Stage<'_, W> {
                         share.hears(sound, end);
                     }
                 }
-                microphone::Heard::Reading(reading, bands, at) => {
+                microphone::Heard::Answer(heard, at) => {
                     // What was heard before the song sounded is of nobody.
                     let ms = clock.place(at).map(|place| place / MS - delay);
                     if let Some(ms) = ms.filter(|ms| *ms >= 0)
                         && said.is_ok()
                     {
-                        let left = self.leak.without(reading, bands, ms, gains);
+                        let left = self.leak.without(&heard, ms, gains);
                         if let Some(share) = &mut self.share {
-                            share.reads(left, self.leak.knows(), at);
+                            share.reads(left, self.leak.knows(), heard.found, at);
                         }
                         if since.is_some_and(|since| ms < since) {
                             return;

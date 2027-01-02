@@ -58,6 +58,27 @@ impl Transform {
     }
 }
 
+impl Transform {
+    /// The sound of some tones, each one as loud as its gain says. There are gains up to half the
+    /// rate: the other half of the tones of a sound says the same again. `work` is where it is
+    /// made.
+    pub fn back<'a>(
+        &self,
+        tones: &[Wave],
+        gains: &[f32],
+        work: &'a mut Vec<Wave>,
+    ) -> impl Iterator<Item = f32> + use<'a> {
+        let size = self.size();
+        // With its two parts changed, the same turn goes the other way.
+        let changed = tones.iter().enumerate().map(|(tone, [re, im])| {
+            let gain = gains.get(tone.min(size - tone)).copied().unwrap_or(0.0);
+            [im * gain, re * gain]
+        });
+        self.run(changed, work);
+        work.iter().map(move |[_, sample]| sample / size as f32)
+    }
+}
+
 /// A Hann window, so the edges of a piece don't sound as tones.
 pub fn window(size: usize) -> Vec<f32> {
     let angle = |i: usize| 2.0 * PI * i as f32 / size as f32;
@@ -94,6 +115,26 @@ impl Fft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn goes_there_and_back() {
+        let sound: Vec<f32> = (0..60).map(|i| (i as f32 * 0.7).sin() * 0.3).collect();
+        let transform = Transform::new(64);
+        let (mut tones, mut work) = (Vec::new(), Vec::new());
+        transform.run(sound.iter().map(|sample| [*sample, 0.0]), &mut tones);
+        for gain in [1.0, 0.5] {
+            let back = transform.back(&tones, &[gain; 33], &mut work);
+            let wanted = sound.iter().copied().chain([0.0; 4]);
+            for (back, wanted) in back.zip(wanted) {
+                assert!((back - wanted * gain).abs() < 1e-6, "{back} {wanted}");
+            }
+        }
+        assert!(
+            transform
+                .back(&tones, &[0.0; 33], &mut work)
+                .all(|s| s == 0.0)
+        );
+    }
 
     #[test]
     fn finds_the_tone() {

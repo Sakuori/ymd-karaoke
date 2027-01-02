@@ -447,6 +447,110 @@ fn listens_before_singing() {
     assert!(!listening.end().1);
 }
 
+/// Air at -28 decibels, always the same.
+fn air(seconds: usize) -> Vec<f32> {
+    let mut seed = 5_u32;
+    let sample = |_| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        ((seed >> 16) as f32 / 32_768.0 - 1.0) * 0.07
+    };
+    (0..seconds * song::RATE).map(sample).collect()
+}
+
+fn levels(lines: &[(Instant, Value)]) -> impl Iterator<Item = f64> {
+    lines
+        .iter()
+        .map(|(_, line)| line["level"].as_f64().unwrap())
+}
+
+#[test]
+fn the_noise_of_the_room_is_taken_out() {
+    let folder = Folder::new();
+    let room = voice(&folder, &air(12));
+    let second = Duration::from_secs(1);
+    for (args, clean) in [(&["--clean", "1"][..], true), (&["--clean", "0"], false)] {
+        let mut singing = Singing::sing(Some(&room), args);
+        singing.play(true);
+        // It takes more than a second to know it.
+        singing.listen("voice", 2 * second);
+        let voices = singing.listen("voice", second);
+        assert!(voices.len() > 15);
+        assert_eq!(
+            levels(&voices).all(|level| level == 0.0),
+            clean,
+            "{voices:?}"
+        );
+        // After a pause it is known from the start.
+        singing.order(&json!({ "do": "pause" }));
+        singing.wait("paused");
+        singing.play(true);
+        let voices = singing.listen("voice", second);
+        assert!(voices.len() > 15);
+        assert_eq!(
+            levels(&voices).all(|level| level == 0.0),
+            clean,
+            "{voices:?}"
+        );
+    }
+}
+
+#[test]
+fn a_microphone_that_failed_has_no_noise_either() {
+    let folder = Folder::new();
+    // It is not there yet.
+    let room = folder.0.join("mic.pcm");
+    let mut singing = Singing::sing(Some(&room), &["--clean", "1"]);
+    singing.order(&json!({ "do": "play", "microphone": true }));
+    assert_eq!(singing.wait("paused")["why"], "microphone");
+    voice(&folder, &air(12));
+    singing.play(true);
+    let second = Duration::from_secs(1);
+    singing.listen("voice", 2 * second);
+    let voices = singing.listen("voice", second);
+    assert!(voices.len() > 15);
+    assert!(levels(&voices).all(|level| level == 0.0), "{voices:?}");
+}
+
+#[test]
+fn the_noise_does_not_hide_who_sings() {
+    let folder = Folder::new();
+    let sung = MARTINILLO.voice(0.0);
+    let both: Vec<f32> = sung.iter().zip(air(20)).map(|(s, air)| s + air).collect();
+    let microphone = voice(&folder, &both);
+    let mut singing = Singing::sing(Some(&microphone), &["--clean", "1"]);
+    singing.order(&json!({ "do": "seek", "ms": 1000 }));
+    singing.play(true);
+    let voices = singing.listen("voice", Duration::from_secs(4));
+    // The first phrase, which starts at two seconds.
+    let sung = voices.iter().filter(|(_, line)| {
+        let ms = line["ms"].as_i64().unwrap();
+        (2200..3900).contains(&ms)
+    });
+    let notes = sung.clone().filter(|(_, line)| !line["note"].is_null());
+    let (notes, all) = (notes.count(), sung.count());
+    assert!(all > 35 && notes * 10 > all * 8, "{notes} of {all}");
+}
+
+#[test]
+fn listens_without_the_noise() {
+    let folder = Folder::new();
+    let room = voice(&folder, &air(6));
+    let second = Duration::from_secs(1);
+    for (clean, silent) in [("1", true), ("0", false)] {
+        let file: &[(&str, &Path)] = &[("--microphone-file", &room)];
+        let mut listening = Singing::start("listen", &["--clean", clean], file);
+        listening.wait("ready");
+        listening.listen("voice", 2 * second);
+        let voices = listening.listen("voice", second);
+        assert!(voices.len() > 15);
+        assert_eq!(
+            levels(&voices).all(|level| level == 0.0),
+            silent,
+            "{voices:?}"
+        );
+    }
+}
+
 /// Looks for the delay in what a file has, and gives all that is said.
 fn delay(sound: &[f32]) -> (Vec<Value>, bool) {
     let folder = Folder::new();

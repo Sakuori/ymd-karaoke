@@ -87,6 +87,7 @@ El archivo no trae la letra: sus tiempos los pone ymd. Con ellos decide **qué p
 ```
 ymd-karaoke sing --protocol 1 --song carpeta [--microphone ID] [--output ID]
                  [--music 0.8] [--voice 0.2] [--delay 0] [--key 0] [--share 1]
+                 [--clean 1]
 ```
 
 | Argumento | Qué es |
@@ -97,6 +98,7 @@ ymd-karaoke sing --protocol 1 --song carpeta [--microphone ID] [--output ID]
 | `--delay` | El retraso de estos dispositivos, de -500 a 1000. Se resta al lugar de cada `voice` y de cada `sound` |
 | `--key` | Cuántos semitonos más aguda suena la canción, o más grave si es negativo: un entero de -6 a 6. Se mueven la música y la voz original, a la misma velocidad. Sin él, 0: como se grabó |
 | `--share` | Con `1` dice también la voz, en líneas `sound`, para que otros la oigan. Con `0` dice solo el lugar hasta que se pida con `share`. Sin él no hay `sound` ni forma de pedirlo |
+| `--clean` | Con `1` quita de lo que oye el micrófono el ruido que no para, como un ventilador. Con `0`, o sin él, lo deja como está. No se cambia mientras se canta |
 
 Empieza **en pausa** y con el micrófono cerrado: no suena ni se oye nada hasta `play`.
 
@@ -112,7 +114,7 @@ Un objeto JSON por línea en `stdin`, de menos de 1 KB:
 | `{"do":"volume","music":0.8,"voice":0.2}` | Cambia los dos volúmenes |
 | `{"do":"delay","ms":120}` | Cambia el retraso, para ajustarlo de oído |
 | `{"do":"key","semitones":-2}` | Cambia el tono, con los mismos valores que `--key`. Si sonaba, sigue en el mismo lugar con un corte corto y el micrófono abierto, y dice otra vez `playing`. En pausa no dice nada. Si ya era ese, no hace nada. De varias seguidas cuenta solo la última |
-| `{"do":"share","on":false}` | Deja de compartir la voz en el momento, y descarta lo que estaba por salir. Con `true` empieza de nuevo. Sin `--share` es un error |
+| `{"do":"share","on":false}` | Deja de compartir la voz en el momento, y descarta lo que estaba por salir. Con `true` empieza de nuevo, sin nada de lo que se dijo antes de la orden. Sin `--share` es un error |
 | `{"do":"alive"}` | No hace nada: dice que ymd sigue ahí |
 | `{"do":"stop"}` | Termina ya |
 
@@ -153,6 +155,8 @@ Las `voice`, `position` y `sound` que llegan antes de un `playing` o `paused` so
 
 **`level`** va en decibelios: 0 es -60 dB o menos y 1 es lo más fuerte que cabe, así que 0.3 son 18 dB. El programa ya quitó lo que sale de los parlantes y entra al micrófono, porque sabe qué está sonando. Con quien calla, `level` queda en 0 aunque la música se cuele. Cuánto llega de los parlantes lo aprende con la música, en los ratos en que la voz original calla: tarda medio segundo de esos ratos. Por eso quien canta igual que la voz original se oye aunque ella suene, a cualquier volumen. Sin música con la que comparar, como en un comienzo a capela o con `--music` en 0, puede tomar por fuga a quien la copia muy de cerca.
 
+**Con `--clean 1`**, `note` y `level` son de lo que queda sin el ruido de la sala, y llegan igual de pronto. Lo aprende de los momentos en que nadie canta: tarda 1,3 s, y entre 10 y 17 s si el ruido tiene un tono propio, como el de una aspiradora, o si empieza a media canción. Mientras no hay nadie, `level` es 0; sigue oyéndose 0,8 s después de la última nota, para no cortar una palabra. No quita otra voz, ni un televisor, ni golpes sueltos. En una sala callada y sin parlantes no cambia nada. Tras una pausa sigue con lo que aprendió.
+
 **Desde qué volumen cuenta una voz** lo decide ymd al contar los puntos: hasta 18 dB por debajo del percentil 90 de quien canta. Ese percentil se calcula con el `level` de cada `voice` que trae `note`. Mientras no hay voz arranca en 0.67 (-20 dB), con el peso de 2 s de canto, y así una voz más alta lo corrige en pocos segundos. **Durante la canción nunca baja de donde arrancó:** si nadie canta, lo que se oye son los parlantes, que llegan a 0.33. Para una voz más baja hace falta `listen`, donde no suena música: con 2 s de voz ahí, se arranca con el percentil que se vio.
 
 `why` dice por qué se pausó:
@@ -182,9 +186,11 @@ Con `--share`, cada `sound` trae 100 ms de voz:
 
 Una `sound` sale entre 0,2 y 0,3 s después de cantada. Ese rato sirve para saber si lo que se oyó era una voz: lo que sale de los parlantes no se comparte cuando nadie canta, y el comienzo de una palabra no se pierde. Mientras alguien canta, lo que se cuele va con su voz. En el primer medio segundo de música todavía no se sabe cuánto se cuela, y no se comparte nada. Si además suena la voz original por parlantes, puede tomarla por alguien en los primeros 3 s.
 
+Con `--clean 1`, la voz sale sin el ruido y cada `sound` tarda lo mismo. Si nadie canta no se comparte nada, aunque haya ruido: se abre cuando hay una voz segura y tan fuerte como la de siempre, desde un momento antes, y se cierra 1 s después de la última, o a los 0,1 s si `level` queda en 0.
+
 Después de `{"do":"share","on":false}` puede llegar una `sound` con voz que ya se había escrito. Todas las siguientes van vacías.
 
-**Lo que nunca hace.** No escribe ningún archivo ni usa la red. Sin `--share`, la voz no sale del programa: solo `note` y `level`. Con él, sale por `stdout`, y quien la lleva a otros es ymd. `listen` y `delay` nunca la comparten.
+**Lo que nunca hace.** No escribe ningún archivo ni usa la red. Sin `--share`, la voz no sale del programa: solo `note` y `level`. Con él, sale por `stdout`, y quien la lleva a otros es ymd. `listen` y `delay` nunca la comparten. Con `--clean` guarda en memoria cuánto suena el ruido de la sala en cada tono, que no es sonido y no dice nada de la voz. Se va con el programa.
 
 ## `hear`
 
@@ -257,10 +263,10 @@ Lo mismo que `sing`, sin `voice` ni `sound`. `playing` lleva siempre `"microphon
 ## `listen`
 
 ```
-ymd-karaoke listen --protocol 1 [--microphone ID]
+ymd-karaoke listen --protocol 1 [--microphone ID] [--clean 1]
 ```
 
-Abre el micrófono en el momento y dice `ready`, y luego `voice` unas 30 veces por segundo, sin `ms`. Acepta `alive` y `stop`, con el mismo latido, pero aquí a los 2 s termina con `silence`. Si el micrófono no se puede abrir o se desconecta, termina con `microphone` o `permission`.
+Abre el micrófono en el momento y dice `ready`, y luego `voice` unas 30 veces por segundo, sin `ms`. Acepta `alive` y `stop`, con el mismo latido, pero aquí a los 2 s termina con `silence`. Si el micrófono no se puede abrir o se desconecta, termina con `microphone` o `permission`. `--clean` es como en `sing`: para probar el micrófono como se va a oír en la canción.
 
 ```json
 {"type":"ready","protocol":1}

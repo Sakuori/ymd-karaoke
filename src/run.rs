@@ -52,7 +52,7 @@ fn work(args: Vec<OsString>, speaker: &mut Speaker<io::Stdout>) -> Result<(), Fa
         }
         Args::Sing(args) => sing(&args, orders()?, speaker),
         Args::Hear(args) => hear(&args, orders()?, speaker),
-        Args::Listen(microphone) => listen(&microphone, orders()?, speaker),
+        Args::Listen(args) => listen(&args, orders()?, speaker),
         Args::Delay(args) => delay(&args, orders()?, speaker),
         Args::Devices => {
             speaker.say(&Event::Devices {

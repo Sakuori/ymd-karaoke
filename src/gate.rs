@@ -1,6 +1,8 @@
 //! Lets through only what somebody sings, so that others don't hear the music of the speakers nor
 //! the room. `leak` says what is a voice, some time after it sounded: that is why what goes out
 //! waits, and why the start of a word is not lost.
+//!
+//! With the noise of the room out, it is known whether somebody sings, and that is needed too.
 
 use std::collections::VecDeque;
 
@@ -15,6 +17,13 @@ const SURE: u32 = 2;
 /// starts with less than a note, and has some silence inside.
 const BEFORE: i64 = 60 * MS;
 const AFTER: i64 = 120 * MS;
+/// The same when it is known that somebody sings. That is found out some time after the word
+/// starts, and a voice that gets lost in the noise comes back.
+const EARLIER: i64 = 130 * MS;
+const LATER: i64 = 1000 * MS;
+/// With so many readings in a row where only the song is left, 100 ms, it doesn't wait for that:
+/// the others would hear the speakers.
+const ALONE: u32 = 3;
 /// How long the sound takes to come and to go.
 const COMES: f32 = 10.0 * MS as f32;
 const GOES: f32 = 150.0 * MS as f32;
@@ -43,6 +52,8 @@ pub struct Gate {
     open: bool,
     /// From where to where it is open. The last one can still grow.
     spans: VecDeque<(i64, i64)>,
+    /// The last readings in a row where only the song was left.
+    alone: u32,
     /// How much goes through now.
     gain: f32,
 }
@@ -56,6 +67,7 @@ impl Default for Gate {
             open: false,
             spans: VecDeque::new(),
             gain: 0.0,
+            alone: 0,
         }
     }
 }
@@ -74,13 +86,8 @@ impl Gate {
     /// Takes what was heard at a place, with the leak already out. If that is not known yet, it
     /// doesn't open.
     pub fn hears(&mut self, at: i64, reading: Reading, known: bool) {
-        let Reading { note, level } = reading;
-        if note.is_some() && level > 0.0 {
-            let share = if level > self.usual { LOUDER } else { QUIETER };
-            self.usual += (level - self.usual) * share;
-        }
-        let under = if self.open { STAYS } else { OPENS };
-        let voice = level >= (self.usual - under).max(NOBODY);
+        let voice = self.is_loud(reading, self.open);
+        let note = reading.note;
         if self.open {
             if voice {
                 self.stays(at);
@@ -102,6 +109,43 @@ impl Gate {
             let from = (first - BEFORE).max(self.since);
             self.spans.push_back((from, at + AFTER));
         }
+    }
+
+    /// The same, once the noise is out and it is known whether it is a voice.
+    pub fn finds(&mut self, at: i64, reading: Reading, known: bool, voice: bool) {
+        let last = self.spans.back_mut().filter(|(_, until)| *until >= at);
+        if reading.level <= 0.0 {
+            self.alone += 1;
+            if self.alone >= ALONE
+                && let Some((_, until)) = last
+            {
+                *until = at;
+            }
+            return;
+        }
+        self.alone = 0;
+        let open = last.is_some();
+        // Somebody in the next room is a voice too.
+        let loud = self.is_loud(reading, open);
+        if !voice || !loud || !known || at < self.since {
+            return;
+        }
+        let (from, until) = ((at - EARLIER).max(self.since), at + LATER);
+        match self.spans.back_mut() {
+            Some((_, last)) if *last >= from => *last = until,
+            _ => self.spans.push_back((from, until)),
+        }
+    }
+
+    /// Whether it is as loud as who sings usually is. It gets used to each note.
+    fn is_loud(&mut self, reading: Reading, open: bool) -> bool {
+        let Reading { note, level } = reading;
+        if note.is_some() && level > 0.0 {
+            let share = if level > self.usual { LOUDER } else { QUIETER };
+            self.usual += (level - self.usual) * share;
+        }
+        let under = if open { STAYS } else { OPENS };
+        level >= (self.usual - under).max(NOBODY)
     }
 
     fn stays(&mut self, at: i64) {
@@ -154,6 +198,18 @@ mod tests {
     const SILENCE: (Option<f32>, f32) = (None, 0.0);
     const VOICE: (Option<f32>, f32) = (Some(60.0), 0.7);
     const BREATH: (Option<f32>, f32) = (None, 0.5);
+    const LOUD: Reading = Reading {
+        note: VOICE.0,
+        level: VOICE.1,
+    };
+    const FAR: Reading = Reading {
+        note: VOICE.0,
+        level: 0.15,
+    };
+    const NOTHING: Reading = Reading {
+        note: None,
+        level: 0.0,
+    };
 
     #[test]
     fn opens_before_the_voice_and_closes_after_it() {
@@ -233,6 +289,44 @@ mod tests {
         let mut sound = [[1.0]; 9600];
         gate.pass(350 * MS, &mut sound);
         assert_eq!(sound, [[0.0]; 9600]);
+    }
+
+    #[test]
+    fn who_sings_for_sure_opens_it() {
+        let mut gate = Gate::default();
+        gate.shut(450 * MS);
+        // What was sung before it was shut doesn't count.
+        for ms in [400, 500, 900, 1600] {
+            gate.finds(ms * MS, LOUD, true, true);
+        }
+        // Nor what is not a voice, what is not known yet and who is far away.
+        gate.finds(1700 * MS, LOUD, true, false);
+        gate.finds(1700 * MS, LOUD, false, true);
+        gate.finds(1700 * MS, FAR, true, true);
+        let mut sound = vec![[1.0]; 3000 * MS as usize];
+        gate.pass(0, &mut sound);
+        let sound = sound.into_flattened();
+        assert_eq!(at(&sound, 449), 0.0);
+        assert_eq!(at(&sound, 461), 1.0);
+        assert_eq!(at(&sound, 2599), 1.0);
+        assert_eq!(at(&sound, 2760), 0.0);
+    }
+
+    #[test]
+    fn with_only_the_song_left_it_closes_sooner() {
+        // A single reading can be wrong, and three in a row are not.
+        for (rests, closes) in [(1, 1100), (3, 300)] {
+            let mut gate = Gate::default();
+            gate.finds(100 * MS, LOUD, true, true);
+            for i in 0..rests {
+                gate.finds((234 + i * 33) * MS, NOTHING, true, false);
+            }
+            let mut sound = vec![[1.0]; 1500 * MS as usize];
+            gate.pass(0, &mut sound);
+            let sound = sound.into_flattened();
+            assert_eq!(at(&sound, closes - 1), 1.0, "{rests}");
+            assert_eq!(at(&sound, closes + 155), 0.0, "{rests}");
+        }
     }
 
     /// How loud what goes through is against what was heard, in decibels, from a second on.
