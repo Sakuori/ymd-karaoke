@@ -171,21 +171,25 @@ fn a_microphone_can_turn_itself_up_and_down() {
 
 #[test]
 fn a_long_note_is_not_a_machine() {
-    for hertz in [110.0, 440.0] {
-        let mut turn = 0.0_f32;
-        let note = (0..15 * RATE).map(|_| {
-            turn = (turn + hertz / RATE as f32).fract();
-            sung(turn, hertz)
-        });
-        let mut note: Vec<f32> = note.collect();
-        at(&mut note, VOICE);
-        note.splice(0..0, vec![0.0; BEFORE]);
-        let noise = loud(fan(note.len(), 5), 10.0);
-        let told = hear(&mix(&note, &noise), None, true);
-        for second in (13..26).map(|second| second * RATE..(second + 1) * RATE) {
-            let left = decibels(power(&told.sound[second.clone()]));
-            let sung = decibels(power(&note[second.clone()]));
-            assert!((left - sung).abs() < 1.5, "{hertz}: {left} at {second:?}");
+    // After some noise, and as the first thing that is heard.
+    for (before, seconds) in [(12, 15), (0, 11)] {
+        for hertz in [110.0, 440.0] {
+            let mut turn = 0.0_f32;
+            let note = (0..seconds * RATE).map(|_| {
+                turn = (turn + hertz / RATE as f32).fract();
+                sung(turn, hertz)
+            });
+            let mut note: Vec<f32> = note.collect();
+            at(&mut note, VOICE);
+            note.splice(0..0, vec![0.0; before * RATE]);
+            let noise = loud(fan(note.len(), 5), 10.0);
+            let told = hear(&mix(&note, &noise), None, true);
+            for second in before + 1..before + seconds - 1 {
+                let second = second * RATE..(second + 1) * RATE;
+                let left = decibels(power(&told.sound[second.clone()]));
+                let sung = decibels(power(&note[second.clone()]));
+                assert!((left - sung).abs() < 1.5, "{hertz}: {left} at {second:?}");
+            }
         }
     }
 }
