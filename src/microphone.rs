@@ -16,10 +16,10 @@ use crate::args::{self, Which};
 use crate::clock::{Clock, Moment, PATIENCE};
 use crate::devices::{Side, find};
 use crate::events::Why;
-use crate::leak::Bands;
+use crate::noise::learned::Curve;
 use crate::output::gone;
 use crate::pcm::{self, Pcm};
-use crate::pitch::{self, Live, Reading};
+use crate::pitch::{self, Answer, Live, Reading};
 use crate::resample::Resampler;
 
 /// Samples that go together from one thread to the other.
@@ -49,7 +49,7 @@ pub enum Heard<'a> {
     /// The samples, as the microphone gives them, and when the last one was caught.
     Sound(&'a [[f32; 1]], Moment),
     /// What they are at a moment.
-    Reading(Reading, &'a Bands, Moment),
+    Answer(Answer<'a>, Moment),
 }
 
 enum Ear {
@@ -68,7 +68,8 @@ enum Ear {
 }
 
 impl Microphone {
-    pub fn open(microphone: &args::Microphone) -> Result<Self, Why> {
+    /// With a curve it takes the noise of the room out, and goes on from what the curve says.
+    pub fn open(microphone: &args::Microphone, noise: Option<Curve>) -> Result<Self, Why> {
         let (ear, rate) = match microphone.which() {
             Which::Default => device(None)?,
             Which::Id(id) => device(Some(id))?,
@@ -87,9 +88,16 @@ impl Microphone {
             ear,
             rate,
             resampler: Resampler::new(rate, pitch::RATE),
-            live: Live::default(),
+            live: noise.map_or_else(Live::default, Live::clean),
             sound: Vec::new(),
         })
+    }
+
+    /// Closes it. What is left is the curve of the noise, if it was taken out.
+    pub fn close(self) -> Option<Curve> {
+        let Self { ear, live, .. } = self;
+        drop(ear);
+        live.curve()
     }
 
     /// Samples in a second.
@@ -97,16 +105,12 @@ impl Microphone {
         self.rate
     }
 
-    /// What was sung since the last time, and when. A file is heard at the place of the song that
+    /// What was sung since the last time. A file is heard at the place of the song that
     /// sounds.
-    pub fn listen(
-        &mut self,
-        clock: &Clock,
-        mut heard: impl FnMut(Reading, &Bands, Moment),
-    ) -> Result<(), Why> {
+    pub fn listen(&mut self, clock: &Clock, mut heard: impl FnMut(Reading)) -> Result<(), Why> {
         self.hear(clock, |what| {
-            if let Heard::Reading(reading, bands, at) = what {
-                heard(reading, bands, at);
+            if let Heard::Answer(answer, _) = what {
+                heard(answer.reading);
             }
         })
     }
@@ -115,9 +119,9 @@ impl Microphone {
     pub fn hear(&mut self, clock: &Clock, mut heard: impl FnMut(Heard<'_>)) -> Result<(), Why> {
         self.samples(clock, |live, samples, caught, sound, end| {
             heard(Heard::Sound(samples, caught));
-            live.push(sound, |reading, bands, ago| {
+            live.push(sound, |answer, ago| {
                 let at = end.before(length(ago, pitch::RATE));
-                heard(Heard::Reading(reading, bands, at));
+                heard(Heard::Answer(answer, at));
             });
         })
     }

@@ -78,7 +78,7 @@ fn sung(cuts: &[(i64, i64)]) -> Vec<(f64, Said)> {
         unreachable!()
     };
     let mut share = Share::new(&args).unwrap();
-    share.start(song::RATE as u32);
+    share.start(Some(song::RATE as u32));
 
     let heard = |place: i64| {
         let before = cuts.iter().filter(|(at, _)| *at <= place);
@@ -112,8 +112,13 @@ fn sung(cuts: &[(i64, i64)]) -> Vec<(f64, Said)> {
         let mut slow = Vec::new();
         resampler.push(&piece, &mut slow);
         let end = moment(now).before(ago(resampler.behind(), song::RATE as u32));
-        live.push(&slow, |reading, _, before| {
-            share.reads(reading, true, end.before(ago(before, pitch::RATE)));
+        live.push(&slow, |heard, before| {
+            share.reads(
+                heard.reading,
+                true,
+                heard.found,
+                end.before(ago(before, pitch::RATE)),
+            );
         });
         while let Some(shared) = share.next(&clock, 0).unwrap() {
             let line = json!({ "ms": shared.ms, "opus": shared.opus });
@@ -933,6 +938,15 @@ fn a_line_every_100_ms_says_the_place_and_the_voice() {
 
 #[test]
 fn the_voice_stops_at_once() {
+    stops_at_once("0");
+}
+
+#[test]
+fn the_voice_stops_at_once_without_the_noise_too() {
+    stops_at_once("1");
+}
+
+fn stops_at_once(clean: &str) {
     // Each part of the song has a note of its own, so it is known when each sound was sung.
     let tone = |i: usize| {
         let time = i as f32 / song::RATE as f32;
@@ -942,7 +956,10 @@ fn the_voice_stops_at_once() {
     let folder = Folder::new();
     let sung: Vec<f32> = (0..8 * song::RATE).map(tone).collect();
     let microphone = voice(&folder, &sung);
-    let mut singing = Singing::sing(Some(&microphone), &["--share", "1", "--music", "0"]);
+    let mut singing = Singing::sing(
+        Some(&microphone),
+        &["--share", "1", "--music", "0", "--clean", clean],
+    );
     singing.play(true);
     let before = singing.listen("sound", Duration::from_millis(2500));
     assert_eq!(said(&before.last().unwrap().1).1.len(), 5);
@@ -1021,6 +1038,44 @@ fn who_is_silent_next_to_the_speakers_sends_nothing() {
     let wanted = loud(&VOICE[3 * RATE..6 * RATE]);
     let singer = loud(&singer[3 * RATE..6 * RATE]);
     assert!(singer > wanted * 0.8, "{singer} of {wanted}");
+}
+
+#[test]
+fn who_is_silent_next_to_a_fan_sends_nothing() {
+    let mut chance = 5_u32;
+    let air = (0..18 * song::RATE).map(|_| {
+        chance = chance.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        ((chance >> 16) as f32 / 32_768.0 - 1.0) * 0.05
+    });
+    let air: Vec<f32> = air.collect();
+    let sung = MARTINILLO.voice(0.0);
+    let both: Vec<f32> = sung
+        .iter()
+        .zip(&air)
+        .map(|(voice, air)| voice + air)
+        .collect();
+    let folder = Folder::new();
+    let alone = folder.file("alone.pcm", &song::pcm(&air));
+    let singer = folder.file("singer.pcm", &song::pcm(&both));
+    let args = ["--share", "1", "--clean", "1"];
+    let hears = |microphone: &Path| {
+        let lines = sing(microphone, &args, 0, 7);
+        let lines: Vec<Said> = lines.iter().map(|(_, line)| said(line)).collect();
+        sound(&lines)
+    };
+    let (alone, singer) = std::thread::scope(|scope| {
+        let alone = scope.spawn(|| hears(&alone));
+        let singer = hears(&singer);
+        (alone.join().unwrap(), singer)
+    });
+    assert!(alone.len() > 6 * RATE);
+    assert_eq!(loud(&alone), 0.0);
+    // The first phrase is heard as it was sung, and the start of its first word too.
+    for (from, to) in [(2000, 2060), (2000, 6000)] {
+        let part = from as usize * RATE / 1000..to as usize * RATE / 1000;
+        let (heard, wanted) = (loud(&singer[part.clone()]), loud(&VOICE[part]));
+        assert!(heard > wanted * 0.6, "{heard} of {wanted} from {from}");
+    }
 }
 
 #[test]

@@ -12,7 +12,7 @@ pub enum Args {
     Prepare(Prepare),
     Sing(Sing),
     Hear(Hear),
-    Listen(Microphone),
+    Listen(Listen),
     Delay(Delay),
     Devices,
     /// The folder for what is needed to paint a character.
@@ -48,6 +48,14 @@ pub struct Sing {
     pub key: Key,
     /// The voice is also for others, now or once it is asked. Nothing if it never is.
     pub share: Option<bool>,
+    /// Takes the noise of the room out of what the microphone hears.
+    pub clean: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Listen {
+    pub microphone: Microphone,
+    pub clean: bool,
 }
 
 /// To hear somebody who sings somewhere else. It has no microphone.
@@ -221,6 +229,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
                 delay: given.number("--delay", 0)?,
                 key: given.key("--key")?,
                 share: given.turned("--share")?,
+                clean: given.turned("--clean")?.unwrap_or(false),
             };
             if !DELAYS.contains(&sing.delay) {
                 return Err("--delay is out of range".into());
@@ -240,7 +249,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
             }
             Args::Hear(hear)
         }
-        Some("listen") => Args::Listen(given.microphone()?),
+        Some("listen") => Args::Listen(Listen {
+            microphone: given.microphone()?,
+            clean: given.turned("--clean")?.unwrap_or(false),
+        }),
         Some("delay") => Args::Delay(Delay {
             microphone: given.microphone()?,
             output: given.output()?,
@@ -289,12 +301,13 @@ mod tests {
                 delay: 0,
                 key: Key::default(),
                 share: None,
+                clean: false,
             })
         );
         assert_eq!(
             read(
                 "sing --song s --microphone wasapi:{1} --output alsa:pipewire --music 1 \
-                 --voice 0.25 --delay -20 --key -2 --share 1 --protocol 1"
+                 --voice 0.25 --delay -20 --key -2 --share 1 --clean 1 --protocol 1"
             )
             .unwrap(),
             Args::Sing(Sing {
@@ -306,6 +319,7 @@ mod tests {
                 delay: -20,
                 key: Key::try_from(-2).unwrap(),
                 share: Some(true),
+                clean: true,
             })
         );
         assert_eq!(
@@ -331,8 +345,20 @@ mod tests {
         );
         assert_eq!(
             read("listen --protocol 1 --microphone-file f").unwrap(),
-            Args::Listen(Microphone(Which::File("f".into())))
+            Args::Listen(Listen {
+                microphone: Microphone(Which::File("f".into())),
+                clean: false,
+            })
         );
+        for (given, clean) in [("1", true), ("0", false)] {
+            assert_eq!(
+                read(&format!("listen --protocol 1 --clean {given}")).unwrap(),
+                Args::Listen(Listen {
+                    microphone: Microphone(Which::Default),
+                    clean,
+                })
+            );
+        }
         assert_eq!(
             read("delay --protocol 1 --output silent").unwrap(),
             Args::Delay(Delay {
@@ -387,6 +413,8 @@ mod tests {
             ("sing --protocol 1 --song s --key 1.5", "not a number"),
             ("sing --protocol 1 --song s --key up", "not a number"),
             ("sing --protocol 1 --song s --share yes", "0 or 1"),
+            ("sing --protocol 1 --song s --clean yes", "0 or 1"),
+            ("listen --protocol 1 --clean 2", "0 or 1"),
             ("sing --protocol 1 --song s --private x", "unknown argument"),
             ("sing --protocol 1 --song s --song t", "unknown argument"),
             (
@@ -407,7 +435,9 @@ mod tests {
             ),
             ("hear --protocol 1 --song s --share 1", "unknown argument"),
             ("hear --protocol 1 --song s --key 1", "unknown argument"),
+            ("hear --protocol 1 --song s --clean 1", "unknown argument"),
             ("delay --protocol 1 --share 1", "unknown argument"),
+            ("delay --protocol 1 --clean 1", "unknown argument"),
             ("template --protocol 1", "--out is missing"),
             ("template --protocol 1 --in i --out o", "unknown argument"),
             ("character --protocol 1 --out o", "--in is missing"),

@@ -1,6 +1,9 @@
 //! Lets through only what somebody sings, so that others don't hear the music of the speakers nor
 //! the room. `leak` says what is a voice, some time after it sounded: that is why what goes out
 //! waits, and why the start of a word is not lost.
+//!
+//! With the noise of the room out, it is known whether somebody sings, and that is what opens it:
+//! how loud it is says nothing next to a vacuum cleaner.
 
 use std::collections::VecDeque;
 
@@ -15,6 +18,13 @@ const SURE: u32 = 2;
 /// starts with less than a note, and has some silence inside.
 const BEFORE: i64 = 60 * MS;
 const AFTER: i64 = 120 * MS;
+/// The same when it is known that somebody sings. That is found out some time after the word
+/// starts, and a voice that gets lost in the noise comes back.
+const EARLIER: i64 = 130 * MS;
+const LATER: i64 = 1000 * MS;
+/// With so many readings in a row where only the song is left, 100 ms, it doesn't wait for that:
+/// the others would hear the speakers.
+const ALONE: u32 = 3;
 /// How long the sound takes to come and to go.
 const COMES: f32 = 10.0 * MS as f32;
 const GOES: f32 = 150.0 * MS as f32;
@@ -43,6 +53,8 @@ pub struct Gate {
     open: bool,
     /// From where to where it is open. The last one can still grow.
     spans: VecDeque<(i64, i64)>,
+    /// The last readings in a row where only the song was left.
+    alone: u32,
     /// How much goes through now.
     gain: f32,
 }
@@ -56,6 +68,7 @@ impl Default for Gate {
             open: false,
             spans: VecDeque::new(),
             gain: 0.0,
+            alone: 0,
         }
     }
 }
@@ -101,6 +114,29 @@ impl Gate {
             self.open = true;
             let from = (first - BEFORE).max(self.since);
             self.spans.push_back((from, at + AFTER));
+        }
+    }
+
+    /// Somebody sings at a place, for sure.
+    pub fn sings(&mut self, at: i64) {
+        if at < self.since {
+            return;
+        }
+        self.alone = 0;
+        let (from, until) = ((at - EARLIER).max(self.since), at + LATER);
+        match self.spans.back_mut() {
+            Some((_, last)) if *last >= from => *last = until,
+            _ => self.spans.push_back((from, until)),
+        }
+    }
+
+    /// Of what was heard at a place only the song is left.
+    pub fn rests(&mut self, at: i64) {
+        self.alone += 1;
+        if self.alone >= ALONE
+            && let Some((_, until)) = self.spans.back_mut()
+        {
+            *until = (*until).min(at);
         }
     }
 
@@ -233,6 +269,40 @@ mod tests {
         let mut sound = [[1.0]; 9600];
         gate.pass(350 * MS, &mut sound);
         assert_eq!(sound, [[0.0]; 9600]);
+    }
+
+    #[test]
+    fn who_sings_for_sure_opens_it() {
+        let mut gate = Gate::default();
+        gate.shut(450 * MS);
+        // What was sung before it was shut doesn't count.
+        for ms in [400, 500, 900, 1600] {
+            gate.sings(ms * MS);
+        }
+        let mut sound = vec![[1.0]; 3000 * MS as usize];
+        gate.pass(0, &mut sound);
+        let sound = sound.into_flattened();
+        assert_eq!(at(&sound, 449), 0.0);
+        assert_eq!(at(&sound, 461), 1.0);
+        assert_eq!(at(&sound, 2599), 1.0);
+        assert_eq!(at(&sound, 2760), 0.0);
+    }
+
+    #[test]
+    fn with_only_the_song_left_it_closes_sooner() {
+        // A single reading can be wrong, and three in a row are not.
+        for (rests, closes) in [(1, 1100), (3, 300)] {
+            let mut gate = Gate::default();
+            gate.sings(100 * MS);
+            for i in 0..rests {
+                gate.rests((234 + i * 33) * MS);
+            }
+            let mut sound = vec![[1.0]; 1500 * MS as usize];
+            gate.pass(0, &mut sound);
+            let sound = sound.into_flattened();
+            assert_eq!(at(&sound, closes - 1), 1.0, "{rests}");
+            assert_eq!(at(&sound, closes + 155), 0.0, "{rests}");
+        }
     }
 
     /// How loud what goes through is against what was heard, in decibels, from a second on.

@@ -13,16 +13,10 @@
 
 use std::collections::VecDeque;
 
-use crate::fft::Fft;
-use crate::pitch::{RATE, Reading, level};
+use crate::bands::{BANDS, Bands};
+use crate::noise::behind::Behind;
+use crate::pitch::{Answer, Reading, level};
 
-/// Groups of tones that are looked at apart.
-const BANDS: usize = 16;
-/// The tones that count, in hertz: those of a voice.
-const LOW: f32 = 90.0;
-const HIGH: f32 = 6000.0;
-/// The samples whose tones are looked at.
-pub const PIECE: usize = 1024;
 /// Samples between two looks at the song.
 pub const STEP: usize = 256;
 
@@ -62,39 +56,6 @@ const BEFORE: i64 = 140;
 const AFTER: i64 = 40;
 /// Under this nothing is playing.
 const NOTHING: f32 = 1e-7;
-
-/// How loud each group of tones is, as power.
-pub type Bands = [f32; BANDS];
-
-pub struct Tones {
-    fft: Fft,
-}
-
-impl Default for Tones {
-    fn default() -> Self {
-        Self {
-            fft: Fft::new(PIECE),
-        }
-    }
-}
-
-impl Tones {
-    /// Looks at the first samples of a sound.
-    pub fn bands(&mut self, sound: &[f32]) -> Bands {
-        let mut bands = [0.0; BANDS];
-        let hertz = RATE as f32 / PIECE as f32;
-        for (tone, loud) in self.fft.loudness(sound).enumerate() {
-            let high = (tone as f32 * hertz / LOW).log2() / (HIGH / LOW).log2();
-            if (0.0..1.0).contains(&high)
-                && let Some(band) = bands.get_mut((high * BANDS as f32) as usize)
-            {
-                // A loud wave of a single tone is worth what its power is.
-                *band += loud * loud * 16.0 / (3.0 * (PIECE * PIECE) as f32);
-            }
-        }
-        bands
-    }
-}
 
 /// What plays at a moment.
 pub struct Playing {
@@ -202,9 +163,26 @@ pub struct Leak {
     arrived: [Arrived; BANDS],
     /// Something plays, and how much of it arrives is not known yet.
     learning: bool,
+    /// The noise of the room, if it is taken out of what is heard.
+    behind: Option<Behind>,
 }
 
 impl Leak {
+    /// `clean` is to take the noise of the room out first.
+    pub fn new(clean: bool) -> Self {
+        Self {
+            behind: clean.then(Behind::default),
+            ..Self::default()
+        }
+    }
+
+    /// The microphone closes. What it knows of the room is the same after a pause.
+    pub fn rest(&mut self) {
+        if let Some(behind) = &mut self.behind {
+            behind.rest();
+        }
+    }
+
     /// The song will play this. It comes before it is heard.
     pub fn plays(&mut self, playing: Playing) {
         self.playing.push_back(playing);
@@ -221,13 +199,8 @@ impl Leak {
     }
 
     /// What is left of a reading without the song. `gains` are those of the voice and the music.
-    pub fn without(
-        &mut self,
-        reading: Reading,
-        heard: &Bands,
-        ms: i64,
-        gains: [f32; 2],
-    ) -> Reading {
+    pub fn without(&mut self, heard: &Answer<'_>, ms: i64, gains: [f32; 2]) -> Reading {
+        let Answer { reading, .. } = *heard;
         let old = |playing: &mut Playing| playing.ms < ms - BEFORE;
         while self.playing.pop_front_if(old).is_some() {}
         let [voice_gain, music_gain] = gains.map(|gain| gain * gain);
@@ -249,6 +222,10 @@ impl Leak {
             }
         }
 
+        let clean = self.behind.as_mut().map(|behind| {
+            behind.without(played.map(|played| played.song), heard.bands, heard.noise)
+        });
+        let heard = clean.as_ref().unwrap_or(heard.bands);
         self.learning = false;
         for ((heard, played), arrived) in heard.iter().zip(played).zip(&mut self.arrived) {
             arrived.learn(*heard, played);
@@ -293,7 +270,8 @@ fn least(arrived: &VecDeque<f32>, one_of: usize) -> Option<f32> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::pitch::{Live, apart};
+    use crate::bands::{PIECE, Tones};
+    use crate::pitch::{Live, RATE, apart};
     use std::f32::consts::TAU;
 
     fn wave(midi: f32, i: usize) -> f32 {
@@ -371,9 +349,9 @@ pub mod tests {
         let mut told = Vec::new();
         for (i, piece) in sound.chunks(160).enumerate() {
             let piece: Vec<[f32; 1]> = piece.iter().map(|s| [*s]).collect();
-            live.push(&piece, |reading, bands, ago| {
+            live.push(&piece, |heard, ago| {
                 let ms = ((i + 1) * 160 - ago) as i64 / 16;
-                let reading = leak.without(reading, bands, ms, gains);
+                let reading = leak.without(&heard, ms, gains);
                 told.push((ms, reading, leak.knows()));
             });
         }

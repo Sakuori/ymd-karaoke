@@ -26,6 +26,7 @@
 - **A voice from another computer falls on its place.** It follows a network that trembles and two clocks that don't count the same, and never lets a stranger make a loud noise.
 - **In the key that suits you.** A song goes up to six semitones higher or lower while it plays, at the same speed and for the same points. Nothing is saved: each sample is moved just before it is heard.
 - **It tells you from the speakers.** It knows what is playing, so the music that gets into the microphone is not taken for your voice.
+- **It takes out the noise of the room.** A fan or a vacuum cleaner gives no points, and nobody else hears it. It is done here with arithmetic, without a network or a model to download.
 - **One clock.** What sounds and what is heard are placed on the same line, and a test finds the delay of your devices.
 - **It can be tested with no sound hardware.** An output that doesn't sound and a file in the place of the microphone behave as the real ones.
 - **Rust without `unsafe`** in its own code.

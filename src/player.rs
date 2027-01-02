@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
+use crate::bands::{self, Tones};
 use crate::clock::{Anchor, Moment};
 use crate::events::{Kind, Told};
 use crate::key::{Key, Keyed};
-use crate::leak::{self, Playing, Tones};
+use crate::leak::{self, Playing};
 use crate::limit::Limiter;
 use crate::output::Sound;
 use crate::pcm::Frame;
@@ -315,10 +316,10 @@ impl Looker {
         let both: Vec<[f32; 2]> = both.iter().map(one).collect();
         self.resampler.push(&both, &mut self.waiting);
         let mut playing = Vec::new();
-        while let Some(piece) = self.waiting.get(..leak::PIECE) {
+        while let Some(piece) = self.waiting.get(..bands::PIECE) {
             let voice: Vec<f32> = piece.iter().map(|[voice, _]| *voice).collect();
             let music: Vec<f32> = piece.iter().map(|[_, music]| *music).collect();
-            let middle = self.place + leak::PIECE as i64 / 2;
+            let middle = self.place + bands::PIECE as i64 / 2;
             playing.push(Playing {
                 ms: self.from + middle * 1000 / i64::from(pitch::RATE),
                 voice: self.tones.bands(&voice),

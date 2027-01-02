@@ -4,8 +4,9 @@
 
 use std::sync::LazyLock;
 
+use ymd_karaoke::bands::{PIECE, Tones};
 use ymd_karaoke::key::Key;
-use ymd_karaoke::leak::{self, Leak, Playing, Tones};
+use ymd_karaoke::leak::{self, Leak, Playing};
 use ymd_karaoke::melody::{Sung, melody};
 use ymd_karaoke::pitch::{self, Live};
 use ymd_karaoke::resample::Resampler;
@@ -73,10 +74,10 @@ fn points_without(
     let sound = slow(sound);
     const STEP: usize = 160;
     for (i, piece) in sound.chunks(STEP).enumerate() {
-        live.push(piece, |reading, bands, ago| {
+        live.push(piece, |heard, ago| {
             let place = (i * STEP + piece.len()) as i64 - ago as i64;
             let ms = place * 1000 / i64::from(pitch::RATE);
-            let reading = leak.without(reading, bands, ms, gains);
+            let reading = leak.without(&heard, ms, gains);
             score.hear(Heard {
                 ms,
                 note: reading.note.map(|note| key.undo(note)),
@@ -111,7 +112,7 @@ fn points_with(tracks: [&[f32]; 2], key: Key, singer: &[f32], guide: f32, loud: 
     let [voice, music] = tracks.map(|sound| slow(sound).into_flattened());
     for start in (0..music.len()).step_by(leak::STEP) {
         leak.plays(Playing {
-            ms: (start + leak::PIECE / 2) as i64 * 1000 / i64::from(pitch::RATE),
+            ms: (start + PIECE / 2) as i64 * 1000 / i64::from(pitch::RATE),
             voice: tones.bands(&voice[start..]),
             music: tones.bands(&music[start..]),
         });
