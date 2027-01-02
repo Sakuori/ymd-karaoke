@@ -40,7 +40,7 @@ pub fn delay(
     speaker: &mut Speaker<impl Write>,
 ) -> Result<(), Failure> {
     orders.listening(true);
-    let mut microphone = Microphone::open(&args.microphone, None).map_err(told)?;
+    let mut microphone = Microphone::open(&args.microphone).map_err(told)?;
     let target = Target::find(&args.output).map_err(told)?;
     let (tones, mut anchors) = Tones::new(target.rate(), args.volume);
     let output = target.play(tones).map_err(told)?;

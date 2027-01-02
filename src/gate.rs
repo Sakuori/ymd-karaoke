@@ -2,8 +2,7 @@
 //! the room. `leak` says what is a voice, some time after it sounded: that is why what goes out
 //! waits, and why the start of a word is not lost.
 //!
-//! With the noise of the room out, it is known whether somebody sings, and that is what opens it:
-//! how loud it is says nothing next to a vacuum cleaner.
+//! With the noise of the room out, it is known whether somebody sings, and that is needed too.
 
 use std::collections::VecDeque;
 
@@ -87,13 +86,8 @@ impl Gate {
     /// Takes what was heard at a place, with the leak already out. If that is not known yet, it
     /// doesn't open.
     pub fn hears(&mut self, at: i64, reading: Reading, known: bool) {
-        let Reading { note, level } = reading;
-        if note.is_some() && level > 0.0 {
-            let share = if level > self.usual { LOUDER } else { QUIETER };
-            self.usual += (level - self.usual) * share;
-        }
-        let under = if self.open { STAYS } else { OPENS };
-        let voice = level >= (self.usual - under).max(NOBODY);
+        let voice = self.is_loud(reading, self.open);
+        let note = reading.note;
         if self.open {
             if voice {
                 self.stays(at);
@@ -117,12 +111,25 @@ impl Gate {
         }
     }
 
-    /// Somebody sings at a place, for sure.
-    pub fn sings(&mut self, at: i64) {
-        if at < self.since {
+    /// The same, once the noise is out and it is known whether it is a voice.
+    pub fn finds(&mut self, at: i64, reading: Reading, known: bool, voice: bool) {
+        let last = self.spans.back_mut().filter(|(_, until)| *until >= at);
+        if reading.level <= 0.0 {
+            self.alone += 1;
+            if self.alone >= ALONE
+                && let Some((_, until)) = last
+            {
+                *until = at;
+            }
             return;
         }
         self.alone = 0;
+        let open = last.is_some();
+        // Somebody in the next room is a voice too.
+        let loud = self.is_loud(reading, open);
+        if !voice || !loud || !known || at < self.since {
+            return;
+        }
         let (from, until) = ((at - EARLIER).max(self.since), at + LATER);
         match self.spans.back_mut() {
             Some((_, last)) if *last >= from => *last = until,
@@ -130,14 +137,15 @@ impl Gate {
         }
     }
 
-    /// Of what was heard at a place only the song is left.
-    pub fn rests(&mut self, at: i64) {
-        self.alone += 1;
-        if self.alone >= ALONE
-            && let Some((_, until)) = self.spans.back_mut()
-        {
-            *until = (*until).min(at);
+    /// Whether it is as loud as who sings usually is. It gets used to each note.
+    fn is_loud(&mut self, reading: Reading, open: bool) -> bool {
+        let Reading { note, level } = reading;
+        if note.is_some() && level > 0.0 {
+            let share = if level > self.usual { LOUDER } else { QUIETER };
+            self.usual += (level - self.usual) * share;
         }
+        let under = if open { STAYS } else { OPENS };
+        level >= (self.usual - under).max(NOBODY)
     }
 
     fn stays(&mut self, at: i64) {
@@ -190,6 +198,18 @@ mod tests {
     const SILENCE: (Option<f32>, f32) = (None, 0.0);
     const VOICE: (Option<f32>, f32) = (Some(60.0), 0.7);
     const BREATH: (Option<f32>, f32) = (None, 0.5);
+    const LOUD: Reading = Reading {
+        note: VOICE.0,
+        level: VOICE.1,
+    };
+    const FAR: Reading = Reading {
+        note: VOICE.0,
+        level: 0.15,
+    };
+    const NOTHING: Reading = Reading {
+        note: None,
+        level: 0.0,
+    };
 
     #[test]
     fn opens_before_the_voice_and_closes_after_it() {
@@ -277,8 +297,12 @@ mod tests {
         gate.shut(450 * MS);
         // What was sung before it was shut doesn't count.
         for ms in [400, 500, 900, 1600] {
-            gate.sings(ms * MS);
+            gate.finds(ms * MS, LOUD, true, true);
         }
+        // Nor what is not a voice, what is not known yet and who is far away.
+        gate.finds(1700 * MS, LOUD, true, false);
+        gate.finds(1700 * MS, LOUD, false, true);
+        gate.finds(1700 * MS, FAR, true, true);
         let mut sound = vec![[1.0]; 3000 * MS as usize];
         gate.pass(0, &mut sound);
         let sound = sound.into_flattened();
@@ -293,9 +317,9 @@ mod tests {
         // A single reading can be wrong, and three in a row are not.
         for (rests, closes) in [(1, 1100), (3, 300)] {
             let mut gate = Gate::default();
-            gate.sings(100 * MS);
+            gate.finds(100 * MS, LOUD, true, true);
             for i in 0..rests {
-                gate.rests((234 + i * 33) * MS);
+                gate.finds((234 + i * 33) * MS, NOTHING, true, false);
             }
             let mut sound = vec![[1.0]; 1500 * MS as usize];
             gate.pass(0, &mut sound);

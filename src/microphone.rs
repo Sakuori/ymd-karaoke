@@ -68,8 +68,7 @@ enum Ear {
 }
 
 impl Microphone {
-    /// With a curve it takes the noise of the room out, and goes on from what the curve says.
-    pub fn open(microphone: &args::Microphone, noise: Option<Curve>) -> Result<Self, Why> {
+    pub fn open(microphone: &args::Microphone) -> Result<Self, Why> {
         let (ear, rate) = match microphone.which() {
             Which::Default => device(None)?,
             Which::Id(id) => device(Some(id))?,
@@ -88,9 +87,17 @@ impl Microphone {
             ear,
             rate,
             resampler: Resampler::new(rate, pitch::RATE),
-            live: noise.map_or_else(Live::default, Live::clean),
+            live: Live::default(),
             sound: Vec::new(),
         })
+    }
+
+    /// The same one, and it takes the noise of the room out from what the curve says on.
+    pub fn clean(self, noise: Curve) -> Self {
+        Self {
+            live: Live::clean(noise),
+            ..self
+        }
     }
 
     /// Closes it. What is left is the curve of the noise, if it was taken out.

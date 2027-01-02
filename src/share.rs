@@ -11,7 +11,7 @@ use crate::args::Sing;
 use crate::clock::{Anchor, Clock, Moment};
 use crate::events::{Kind, Told};
 use crate::gate::Gate;
-use crate::noise::notes::Found;
+use crate::noise::Found;
 use crate::noise::room::Room;
 use crate::packets::{Packet, STEP, TOGETHER};
 use crate::pitch::Reading;
@@ -40,6 +40,8 @@ pub struct Shared<'a> {
 
 pub struct Share {
     on: bool,
+    /// Nothing that was caught before this goes out.
+    since: Moment,
     /// Samples in a second of the microphone.
     rate: u32,
     resampler: Resampler<1>,
@@ -61,6 +63,7 @@ impl Share {
     pub fn new(args: &Sing) -> Option<Self> {
         args.share.map(|on| Self {
             on,
+            since: Moment(i64::MIN),
             rate: RATE,
             resampler: Resampler::new(RATE, RATE),
             tape: Vec::new(),
@@ -105,24 +108,34 @@ impl Share {
         self.packets.clear();
     }
 
-    pub fn turn(&mut self, on: bool) {
+    /// From a moment on it is shared, or it is not. What the microphone still has of before that
+    /// doesn't count.
+    pub fn turn(&mut self, on: bool, since: Moment) {
         if on != self.on {
             self.on = on;
+            self.since = since;
             self.forget();
+            let end = self.end();
             if let Some(noise) = &mut self.noise {
                 *noise = Room::default();
                 noise.jump(self.first);
+                noise.starts(end);
             }
         }
     }
 
     /// Takes the next samples of the microphone, the last of them caught at that moment.
     pub fn hears(&mut self, sound: &[[f32; 1]], end: Moment) {
-        if self.on {
+        let start = end.0.saturating_sub(nanos(sound.len(), self.rate));
+        if self.on && start >= self.since.0 {
             self.resampler.push(sound, &mut self.tape);
         } else {
             let silence = vec![[0.0]; sound.len()];
             self.resampler.push(&silence, &mut self.tape);
+            let end = self.end();
+            if let Some(noise) = &mut self.noise {
+                noise.starts(end);
+            }
         }
         let behind = nanos(self.resampler.behind(), self.rate);
         self.anchor(Moment(end.0.saturating_sub(behind)));
@@ -157,16 +170,12 @@ impl Share {
         let Some(place) = self.caught.place(at).filter(|_| self.on).map(samples) else {
             return;
         };
-        match (found, &mut self.noise) {
-            (Some(found), Some(noise)) => {
-                noise.reads(place, found.note);
-                if found.voice && known && reading.level > 0.0 {
-                    self.gate.sings(place);
-                } else if reading.level <= 0.0 {
-                    self.gate.rests(place);
-                }
-            }
-            _ => self.gate.hears(place, reading, known),
+        let Some(found) = found else {
+            return self.gate.hears(place, reading, known);
+        };
+        self.gate.finds(place, reading, known, found.voice);
+        if let Some(noise) = &mut self.noise {
+            noise.reads(place, found);
         }
     }
 
@@ -411,7 +420,7 @@ mod tests {
         let before = singer.sings(220.0, 1050, VOICE);
         assert_eq!(before.last().unwrap().1.len(), 5);
         // 230 ms of voice wait in the tape.
-        singer.share.turn(false);
+        singer.share.turn(false, at(singer.ms));
         assert!(singer.share.tape.iter().all(|sample| *sample == [0.0]));
         let muted = singer.sings(330.0, 1000, VOICE);
         assert_eq!(muted.len(), 10);
@@ -419,7 +428,7 @@ mod tests {
         // The place goes on as if nothing had happened.
         assert_eq!(muted[0].0, before.last().unwrap().0 + 100);
 
-        singer.share.turn(true);
+        singer.share.turn(true, at(singer.ms));
         let after = singer.sings(440.0, 1000, VOICE);
         let sound = heard(&after);
         assert!(tone(&sound, 440.0) > 0.1);
@@ -431,6 +440,18 @@ mod tests {
         let start = first.unwrap() * LINE;
         let first = &sound[start..start + 2 * STEP];
         assert!(tone(first, 220.0) < 0.01, "{}", tone(first, 220.0));
+    }
+
+    #[test]
+    fn what_the_microphone_still_has_of_the_cut_does_not_go_out() {
+        let mut singer = Singer::new("--share 0");
+        singer.sings(330.0, 1000, VOICE);
+        singer.share.turn(true, at(singer.ms + 100));
+        let mut after = singer.sings(330.0, 100, VOICE);
+        after.extend(singer.sings(440.0, 1000, VOICE));
+        let sound = heard(&after);
+        assert!(tone(&sound, 440.0) > 0.1);
+        assert!(tone(&sound, 330.0) < 0.003, "{}", tone(&sound, 330.0));
     }
 
     #[test]
@@ -464,10 +485,14 @@ mod tests {
         singer.share.start(Some(RATE));
         let left = tone(&heard(&singer.sings(4000.0, 1000, VOICE)), 4000.0);
         assert!(left < 0.06, "{left}");
-        singer.share.turn(false);
-        singer.share.turn(true);
+        singer.share.turn(false, at(singer.ms));
+        singer.share.turn(true, at(singer.ms));
         let left = tone(&heard(&singer.sings(4000.0, 1000, VOICE)), 4000.0);
         assert!(left > 0.1, "{left}");
+        // And then as soon as the first time: the silence of the cut is not the room.
+        singer.sings(4000.0, 800, AIR);
+        let left = tone(&heard(&singer.sings(4000.0, 1000, VOICE))[24_000..], 4000.0);
+        assert!(left < 0.06, "{left}");
     }
 
     #[test]

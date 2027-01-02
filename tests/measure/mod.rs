@@ -151,12 +151,8 @@ pub fn hear(sound: &[f32], song: Option<Song<'_>>, clean: bool) -> Told {
             readings.push((place, left));
             match answer.found {
                 Some(found) => {
-                    room.reads(place, found.note);
-                    if found.voice && leak.knows() && left.level > 0.0 {
-                        gate.sings(place);
-                    } else if left.level <= 0.0 {
-                        gate.rests(place);
-                    }
+                    room.reads(place, found);
+                    gate.finds(place, left, leak.knows(), found.voice);
                 }
                 None => gate.hears(place, left, leak.knows()),
             }

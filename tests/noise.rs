@@ -194,6 +194,31 @@ fn a_long_note_is_not_a_machine() {
     }
 }
 
+/// The notes of a low voice that hardly rests. In wide tones one of them is always there.
+#[test]
+fn a_low_voice_that_hardly_rests_is_not_a_machine() {
+    let notes = [110.0_f32, 116.5, 98.0, 130.8, 123.5];
+    for (long, rest) in [(0.9, 0.07), (2.5, 0.07), (5.0, 0.04)] {
+        let mut turn = 0.0_f32;
+        let sample = |i| {
+            let time = i as f32 / RATE as f32;
+            let (word, place) = ((time / long) as usize, (time / long).fract());
+            let hertz = notes[word % notes.len()] * (0.01 * sine(5.5, i)).exp2();
+            turn = (turn + hertz / RATE as f32).fract();
+            let ends = ((1.0 - rest - place) * long / 0.05).clamp(0.0, 1.0);
+            sung(turn, hertz) * (place * long / 0.03).min(ends)
+        };
+        let mut voice: Vec<f32> = (0..LONG).map(sample).collect();
+        at(&mut voice, VOICE);
+        let noise = loud(fan(LONG, 5), 10.0);
+        let told = hear(&mix(&voice, &noise), None, true);
+        // It would be taken for one after 12 seconds.
+        let last = 20 * RATE..29 * RATE;
+        let lost = decibels(power(&voice[last.clone()])) - decibels(power(&told.sound[last]));
+        assert!(lost < 3.0, "{long}: {lost}");
+    }
+}
+
 /// Chords and a drum, louder and quieter as a song is.
 fn band() -> Vec<f32> {
     let mut chance = Chance(9);

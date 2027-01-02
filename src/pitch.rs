@@ -7,8 +7,9 @@
 use std::collections::VecDeque;
 
 use crate::bands::{Bands, Tones};
+use crate::noise::Found;
 use crate::noise::learned::Curve;
-use crate::noise::notes::{Found, Notes};
+use crate::noise::notes::Notes;
 use crate::noise::sane;
 
 /// The samples in a second that it wants, of a single channel.

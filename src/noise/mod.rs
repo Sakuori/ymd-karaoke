@@ -23,6 +23,15 @@ const NOTHING: f32 = 2.5e-7;
 /// single one would stay in what is learned.
 const LOUDEST: f32 = 4.0;
 
+/// What was found out of a moment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Found {
+    /// There is a note, of somebody or of a machine that is not known yet.
+    pub note: bool,
+    /// Somebody sings.
+    pub voice: bool,
+}
+
 pub fn sane(sample: f32) -> f32 {
     if sample.is_finite() {
         sample.clamp(-LOUDEST, LOUDEST)

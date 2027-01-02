@@ -125,7 +125,9 @@ impl<W: Write> Stage<'_, W> {
             let why = "there is nothing to share without --share";
             Told::new(Kind::Internal, why)
         })?;
-        share.turn(on);
+        // What a microphone that is late gives now was said before.
+        let late = Duration::from_millis(u64::try_from(self.delay).unwrap_or(0));
+        share.turn(on, Moment::now().after(late));
         Ok(())
     }
 
@@ -138,8 +140,12 @@ impl<W: Write> Stage<'_, W> {
         }
         let microphone = if microphone {
             orders.listening(true);
-            match Microphone::open(&self.args.microphone, self.noise.take()) {
-                Ok(microphone) => Some(microphone),
+            match Microphone::open(&self.args.microphone) {
+                // Only now: one that doesn't open would lose what is known of the noise.
+                Ok(microphone) => Some(match self.noise.take() {
+                    Some(noise) => microphone.clean(noise),
+                    None => microphone,
+                }),
                 Err(why) => {
                     orders.listening(false);
                     return self.paused(why);

@@ -3,13 +3,16 @@
 //! A tone is compared with the noise together with what it is a little before and a little after,
 //! so the start of a word is not lost. That is why it has to know `AHEAD` samples more than those
 //! it gives. They are no delay: the voice already waits for longer than that.
+//!
+//! Here the tones are so wide that a low voice is always in some of them, whatever its note, as a
+//! machine is. That is why it needs to know from `notes` when somebody sings.
 
 use std::collections::VecDeque;
 use std::f32::consts::PI;
 
 use crate::fft::{Transform, Wave};
 use crate::noise::learned::{Curve, Learned, Pace};
-use crate::noise::{NOTHING, power, sane};
+use crate::noise::{Found, NOTHING, power, sane};
 
 /// The samples of a piece at 48 kHz, and those from one to the next.
 const SIZE: usize = 1024;
@@ -49,12 +52,14 @@ pub struct Room {
     middle: usize,
     /// The place of the next sample that it gives.
     place: i64,
+    /// Before this place there is a silence that is not the room.
+    since: i64,
     /// Where the piece that is made next starts.
     next: i64,
     /// What is made of the sound from `place` on. The last ones still miss some pieces.
     made: VecDeque<f32>,
-    /// Where there was a note, of somebody or of a machine, and where there was not.
-    notes: VecDeque<(i64, bool)>,
+    /// What there was at each place.
+    notes: VecDeque<(i64, Found)>,
     work: Vec<Wave>,
     near: Vec<f32>,
     gains: Vec<f32>,
@@ -62,15 +67,23 @@ pub struct Room {
 
 impl Default for Room {
     fn default() -> Self {
+        Self::new(Curve::default())
+    }
+}
+
+impl Room {
+    /// It goes on from a curve, if there is one.
+    fn new(curve: Curve) -> Self {
         let angle = |i: usize| (PI * i as f32 / SIZE as f32).sin();
         let mut room = Self {
             transform: Transform::new(SIZE),
             window: (0..SIZE).map(angle).collect(),
-            learned: Learned::new(PACE, Curve::default()),
+            learned: Learned::new(PACE, curve),
             now: 1.0,
             pieces: VecDeque::new(),
             middle: 0,
             place: 0,
+            since: 0,
             next: 0,
             made: VecDeque::new(),
             notes: VecDeque::new(),
@@ -81,12 +94,11 @@ impl Default for Room {
         room.jump(0);
         room
     }
-}
 
-impl Room {
     /// Nothing of before this place is in what it gives from now on. It goes on knowing the noise.
     pub fn jump(&mut self, place: i64) {
         self.place = place;
+        self.since = place;
         // Each sample is in four pieces, also the first one.
         self.next = place - (SIZE - HOP) as i64;
         self.pieces.clear();
@@ -95,16 +107,19 @@ impl Room {
         self.notes.clear();
     }
 
-    /// The microphone closes: it forgets all but the curve of the noise.
-    pub fn rest(&mut self) {
-        let learned = std::mem::replace(&mut self.learned, Learned::new(PACE, Curve::default()));
-        self.learned = Learned::new(PACE, learned.curve());
-        self.jump(0);
+    /// What comes before this place was not heard: it was made silence.
+    pub fn starts(&mut self, place: i64) {
+        self.since = place;
     }
 
-    /// Whether there was a note at a place. They have to come in order.
-    pub fn reads(&mut self, at: i64, note: bool) {
-        self.notes.push_back((at, note));
+    /// The microphone closes: it forgets all but the curve of the noise.
+    pub fn rest(&mut self) {
+        *self = Self::new(std::mem::take(self).learned.curve());
+    }
+
+    /// Takes what there was at a place. They have to come in order.
+    pub fn reads(&mut self, at: i64, found: Found) {
+        self.notes.push_back((at, found));
     }
 
     /// Gives the first samples of a sound without the noise. The sound starts where the last ones
@@ -146,8 +161,10 @@ impl Room {
             self.notes.pop_front();
         }
         let note = self.notes.front().filter(|(at, _)| over(*at));
-        self.learned
-            .learn(&power, note.is_some_and(|(_, note)| *note));
+        if from >= self.since {
+            let found = note.map_or_else(Found::default, |(_, found)| *found);
+            self.learned.learn(&power, found);
+        }
         self.now = self.learned.now(&power);
         self.pieces.push_back(Piece { tones, power });
     }
@@ -205,6 +222,10 @@ mod tests {
     use super::*;
 
     const SECOND: usize = 48_000;
+    const VOICE: Found = Found {
+        note: true,
+        voice: true,
+    };
 
     /// Air at -34 decibels, always the same.
     fn air(long: usize) -> Vec<[f32; 1]> {
@@ -242,7 +263,7 @@ mod tests {
         let sound = quiet.map(|(i, [air])| [tone(220.0, i) + air * 0.001]);
         let sound: Vec<[f32; 1]> = sound.collect();
         let mut room = Room::default();
-        room.reads(0, true);
+        room.reads(0, VOICE);
         let out = clean(&mut room, &sound, 480);
         for ([out], [sample]) in out.iter().zip(&sound) {
             assert!((out - sample).abs() < 1e-5, "{out} {sample}");
@@ -274,7 +295,7 @@ mod tests {
     fn nothing_of_before_a_jump_comes_out() {
         let mut room = Room::default();
         let sound: Vec<[f32; 1]> = (0..SECOND).map(|i| [tone(220.0, i)]).collect();
-        room.reads(0, true);
+        room.reads(0, VOICE);
         clean(&mut room, &sound, 100);
         room.jump(777);
         let out = room.clean(&[[0.0]; 4800 + AHEAD], 4800);

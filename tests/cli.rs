@@ -495,6 +495,23 @@ fn the_noise_of_the_room_is_taken_out() {
 }
 
 #[test]
+fn a_microphone_that_failed_has_no_noise_either() {
+    let folder = Folder::new();
+    // It is not there yet.
+    let room = folder.0.join("mic.pcm");
+    let mut singing = Singing::sing(Some(&room), &["--clean", "1"]);
+    singing.order(&json!({ "do": "play", "microphone": true }));
+    assert_eq!(singing.wait("paused")["why"], "microphone");
+    voice(&folder, &air(12));
+    singing.play(true);
+    let second = Duration::from_secs(1);
+    singing.listen("voice", 2 * second);
+    let voices = singing.listen("voice", second);
+    assert!(voices.len() > 15);
+    assert!(levels(&voices).all(|level| level == 0.0), "{voices:?}");
+}
+
+#[test]
 fn the_noise_does_not_hide_who_sings() {
     let folder = Folder::new();
     let sung = MARTINILLO.voice(0.0);

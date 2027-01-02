@@ -4,7 +4,7 @@
 use crate::bands::{BANDS, Bands, band};
 use crate::fft::{Transform, Wave};
 use crate::noise::learned::{Curve, Learned, Pace};
-use crate::noise::{NOTHING, power};
+use crate::noise::{Found, NOTHING, power};
 use crate::pitch::{RATE, Reading, WINDOW, Yin, apart, level};
 
 /// A window is followed by silence up to this, which gives twice as many tones.
@@ -51,15 +51,6 @@ const QUIET: f32 = 0.3;
 const SURE: usize = 3;
 const LAST: usize = 8;
 const HOLD: usize = 70;
-
-/// What was found out of a moment.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Found {
-    /// There is a note, of somebody or of a machine.
-    pub note: bool,
-    /// Somebody sings.
-    pub voice: bool,
-}
 
 pub struct Notes {
     transform: Transform,
@@ -125,7 +116,9 @@ impl Notes {
         self.power.clear();
         self.power.extend(power(&self.tones));
         let note = raw.note.is_some() && unlike < NOTE;
-        self.learned.learn(&self.power, note);
+        // The same note for long is a machine even if it looks like a voice.
+        self.learned
+            .learn(&self.power, Found { note, voice: false });
 
         let noise = loudness(self.learned.noise().iter().sum());
         let (reading, voice) = if noise > NOTHING {
@@ -139,15 +132,14 @@ impl Notes {
             self.ago = 0;
             (raw, self.was.is_some())
         };
-        let found = Found { note, voice };
         if self.ago > HOLD {
             let silence = Reading {
                 note: None,
                 level: 0.0,
             };
-            return (silence, found);
+            return (silence, Found::default());
         }
-        (reading, found)
+        (reading, Found { note, voice })
     }
 
     /// Reads the window without the noise.

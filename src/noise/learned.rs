@@ -4,6 +4,8 @@
 //! what sounds almost always as loud, which is a machine that whistles. Nobody holds a note for
 //! so long without breathing.
 
+use crate::noise::Found;
+
 /// The blocks without a note that are remembered, and the first ones that are enough.
 const QUIET: usize = 200;
 const FIRST: usize = 10;
@@ -80,10 +82,13 @@ impl Learned {
         Curve(self.noise)
     }
 
-    /// Takes how loud each tone of a window is, and whether there is a note in it.
-    pub fn learn(&mut self, power: &[f32], note: bool) {
+    /// Takes how loud each tone of a window is, whether there is a note in it, and whether that is
+    /// somebody for sure.
+    pub fn learn(&mut self, power: &[f32], Found { note, voice }: Found) {
         self.quiet.learn(power, note);
-        self.machine.learn(power);
+        if !voice {
+            self.machine.learn(power);
+        }
         let both = self.quiet.power.iter().zip(&self.machine.power);
         for (noise, (quiet, machine)) in self.noise.iter_mut().zip(both) {
             *noise = quiet.max(*machine);
@@ -297,7 +302,7 @@ mod tests {
     ) {
         for window in 0..windows {
             let power: Vec<f32> = (0..PACE.tones).map(|tone| loud(tone, window)).collect();
-            learned.learn(&power, note);
+            learned.learn(&power, Found { note, voice: false });
         }
     }
 

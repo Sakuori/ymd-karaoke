@@ -19,8 +19,10 @@ pub fn listen(
     speaker: &mut Speaker<impl Write>,
 ) -> Result<(), Failure> {
     orders.listening(true);
-    let mut microphone =
-        Microphone::open(&args.microphone, args.clean.then(Curve::default)).map_err(told)?;
+    let mut microphone = Microphone::open(&args.microphone).map_err(told)?;
+    if args.clean {
+        microphone = microphone.clean(Curve::default());
+    }
     speaker.say(&Event::Ready {
         protocol: PROTOCOL,
         ms: None,

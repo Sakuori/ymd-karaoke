@@ -58,6 +58,7 @@ impl Behind {
     /// Forgets what was heard, and keeps what it found out.
     pub fn rest(&mut self) {
         self.moments.clear();
+        self.pairs.clear();
         self.next = 0;
     }
 
